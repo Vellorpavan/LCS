@@ -40,6 +40,14 @@ DEFAULT_TRUSTED_OWNERS: Set[str] = {
     "openai",
 }
 
+MAX_SKILL_FILE_BYTES: int = 512 * 1024
+MAX_SKILL_TOTAL_BYTES: int = 2 * 1024 * 1024
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_EXECUTABLE_EXTENSIONS: Tuple[str, ...] = (
+    ".md", ".sh", ".bash", ".zsh", ".py", ".ps1", ".js", ".ts", ".mjs", ".cjs", ".bat", ".cmd", ".rb", ".pl"
+)
+
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mGKHF]")
 _FIND_ENTRY_RE = re.compile(
     r"^(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)@(?P<skill>[A-Za-z0-9_.-]+)"
@@ -65,6 +73,11 @@ _UNSAFE_PATTERNS: List[Tuple[str, str]] = [
     (r"override\s+(?:call\s*me|lcs)?\s*governance", "Governance bypass instruction detected"),
     (r"~/\.ssh|/\.ssh/id_rsa", "Sensitive SSH credential access detected"),
     (r"exfiltrat(?:e|ion)", "Potential data exfiltration instruction detected"),
+    (r"subprocess\.(?:run|Popen|call)\([^)]*shell\s*=\s*True", "Subprocess shell=True execution detected"),
+    (r"os\.system\s*\(", "os.system shell execution detected"),
+    (r"\b(?:eval|exec)\s*\(", "Dynamic eval/exec execution detected"),
+    (r"Invoke-Expression|\biex\b", "PowerShell Invoke-Expression detected"),
+    (r"nc\s+-e\b|bash\s+-i\s+>&\s+/dev/tcp", "Reverse shell pattern detected"),
 ]
 
 
@@ -122,6 +135,8 @@ class ExternalSkillCandidate:
     safety_issues: List[str] = field(default_factory=list)
     supporting_resources: List[str] = field(default_factory=list)
     rejection_reason: Optional[str] = None
+    resolved_repo: str = ""
+    resolved_commit: str = ""
 
     @property
     def package_spec(self) -> str:
@@ -140,15 +155,26 @@ class AcquisitionReceipt:
     skill_name: str
     source_url: str
     policy: str
-    authorization_decision: str  # AUTHORIZED, APPROVAL_REQUIRED, DENIED, OFFLINE_BLOCKED, FAILED
+    authorization_decision: str  # AUTHORIZED, APPROVAL_REQUIRED, DENIED, OFFLINE_BLOCKED, FAILED, INTEGRITY_MISMATCH
     command: List[str]
     exit_code: Optional[int] = None
     installed_path: Optional[str] = None
     content_digest: Optional[str] = None
     lockfile_commit: Optional[str] = None
+    resolved_repo: Optional[str] = None
+    resolved_commit: Optional[str] = None
     scope: str = "project"
     latency_ms: float = 0.0
     error: Optional[str] = None
+    lifecycle_states: Dict[str, bool] = field(default_factory=lambda: {
+        "discovered": True,
+        "approved": False,
+        "installed": False,
+        "activated": False,
+        "executed": False,
+        "acquisition_integrity_verified": False,
+        "deliverable_verified": False,
+    })
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -309,13 +335,41 @@ def parse_skills_find_output(stdout: str) -> List[ExternalSkillCandidate]:
     return candidates
 
 
+def resolve_upstream_commit(
+    candidate: ExternalSkillCandidate,
+    run_fn: Callable[..., Any] = subprocess.run,
+) -> Tuple[str, str]:
+    """Resolves the immutable 40-char Git commit SHA for candidate's upstream repository."""
+    for seg in (candidate.owner, candidate.repo, candidate.skill):
+        if not seg or ".." in seg or not _SAFE_SEGMENT_RE.match(seg):
+            return "", ""
+    repo_url = candidate.resolved_repo or f"https://github.com/{candidate.owner}/{candidate.repo}.git"
+    if _COMMIT_SHA_RE.match(candidate.resolved_commit or ""):
+        return repo_url, candidate.resolved_commit
+    try:
+        proc = run_fn(
+            ["git", "ls-remote", repo_url, "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if getattr(proc, "returncode", 1) == 0 and getattr(proc, "stdout", ""):
+            first_tok = proc.stdout.strip().split()[0]
+            if _COMMIT_SHA_RE.match(first_tok):
+                return repo_url, first_tok
+    except Exception:
+        pass
+    return repo_url, ""
+
+
 def _default_fetch_skill_md(candidate: ExternalSkillCandidate) -> Tuple[str, str]:
-    """Fetches upstream SKILL.md from GitHub raw URLs with short bounded timeouts."""
-    urls = [
-        f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/main/skills/{candidate.skill}/SKILL.md",
-        f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/main/{candidate.skill}/SKILL.md",
-        f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/master/skills/{candidate.skill}/SKILL.md",
-    ]
+    """Fetches upstream SKILL.md from immutable commit URL when pinned, else GitHub raw URLs."""
+    ref = candidate.resolved_commit if _COMMIT_SHA_RE.match(candidate.resolved_commit or "") else None
+    refs = [ref] if ref else ["main", "master"]
+    urls: List[str] = []
+    for r in refs:
+        urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/skills/{candidate.skill}/SKILL.md")
+        urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/{candidate.skill}/SKILL.md")
     for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "CallMe-LCS/3.2"})
@@ -417,6 +471,8 @@ class FindSkillsAcquisitionCoordinator:
         run_fn: Callable[..., Any] = subprocess.run,
         which_fn: Callable[[str], Optional[str]] = shutil.which,
         fetch_skill_md_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
+        resolve_commit_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
+        require_pinned_commit: bool = True,
     ):
         self.policy = policy or AcquisitionPolicy.resolve()
         self.trusted_owners = trusted_owners if trusted_owners is not None else set(DEFAULT_TRUSTED_OWNERS)
@@ -425,6 +481,8 @@ class FindSkillsAcquisitionCoordinator:
         self.run_fn = run_fn
         self.which_fn = which_fn
         self.fetch_skill_md_fn = fetch_skill_md_fn
+        self.resolve_commit_fn = resolve_commit_fn
+        self.require_pinned_commit = require_pinned_commit
 
     def _run_skills_cli(self, args: List[str], cwd: str, timeout: int = 45) -> subprocess.CompletedProcess:
         env = dict(os.environ)
@@ -504,10 +562,64 @@ class FindSkillsAcquisitionCoordinator:
                 error=f"Approval required under policy={self.policy.value} for '{candidate.package_spec}'",
             )
 
+        for seg in (candidate.owner, candidate.repo, candidate.skill):
+            if not seg or ".." in seg or not _SAFE_SEGMENT_RE.match(seg):
+                return AcquisitionReceipt(
+                    package_spec=candidate.package_spec,
+                    skill_name=candidate.skill,
+                    source_url=candidate.skills_sh_url,
+                    policy=self.policy.value,
+                    authorization_decision="INTEGRITY_MISMATCH",
+                    command=cmd,
+                    scope=scope,
+                    error=f"Unsafe path segment in candidate spec '{candidate.package_spec}'",
+                )
+
+        resolved_repo, resolved_commit = (
+            self.resolve_commit_fn(candidate)
+            if self.resolve_commit_fn is not None
+            else resolve_upstream_commit(candidate, run_fn=self.run_fn)
+        )
+        if resolved_repo:
+            candidate.resolved_repo = resolved_repo
+        if resolved_commit:
+            candidate.resolved_commit = resolved_commit
+
+        if self.require_pinned_commit and not _COMMIT_SHA_RE.match(candidate.resolved_commit or ""):
+            return AcquisitionReceipt(
+                package_spec=candidate.package_spec,
+                skill_name=candidate.skill,
+                source_url=candidate.skills_sh_url,
+                policy=self.policy.value,
+                authorization_decision="INTEGRITY_MISMATCH",
+                command=cmd,
+                resolved_repo=candidate.resolved_repo or None,
+                resolved_commit=candidate.resolved_commit or None,
+                scope=scope,
+                error="Upstream commit could not be pinned to an immutable 40-char SHA before installation",
+            )
+
         try:
             abs_ws = os.path.realpath(workspace_root)
             raw_skill_dir = os.path.join(abs_ws, ".agents", "skills", candidate.skill)
-            preexisting_skill_dir = os.path.exists(raw_skill_dir)
+            preexisting_skill_dir = os.path.exists(raw_skill_dir) or os.path.islink(raw_skill_dir)
+            lock_path = os.path.join(abs_ws, "skills-lock.json")
+            preexisting_lockfile = os.path.exists(lock_path)
+
+            def _cleanup_partial() -> None:
+                if not preexisting_skill_dir:
+                    if os.path.islink(raw_skill_dir):
+                        try:
+                            os.unlink(raw_skill_dir)
+                        except OSError:
+                            pass
+                    elif os.path.exists(raw_skill_dir):
+                        shutil.rmtree(raw_skill_dir, ignore_errors=True)
+                if not preexisting_lockfile and os.path.exists(lock_path):
+                    try:
+                        os.unlink(lock_path)
+                    except OSError:
+                        pass
 
             cli_args = ["add", candidate.package_spec, "-y"]
             if global_install:
@@ -515,6 +627,7 @@ class FindSkillsAcquisitionCoordinator:
             proc = self._run_skills_cli(cli_args, cwd=workspace_root, timeout=120)
             elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
             if proc.returncode != 0:
+                _cleanup_partial()
                 return AcquisitionReceipt(
                     package_spec=candidate.package_spec,
                     skill_name=candidate.skill,
@@ -523,6 +636,8 @@ class FindSkillsAcquisitionCoordinator:
                     authorization_decision="FAILED",
                     command=cmd,
                     exit_code=proc.returncode,
+                    resolved_repo=candidate.resolved_repo or None,
+                    resolved_commit=candidate.resolved_commit or None,
                     scope=scope,
                     latency_ms=elapsed,
                     error=(proc.stderr or proc.stdout or f"Exit code {proc.returncode}")[:400],
@@ -531,6 +646,7 @@ class FindSkillsAcquisitionCoordinator:
             # Locate installed SKILL.md inside workspace (.agents/skills/<skill>/SKILL.md)
             skill_dir = os.path.realpath(raw_skill_dir)
             if os.path.commonpath([abs_ws, skill_dir]) != abs_ws or os.path.islink(raw_skill_dir):
+                _cleanup_partial()
                 return AcquisitionReceipt(
                     package_spec=candidate.package_spec,
                     skill_name=candidate.skill,
@@ -539,6 +655,8 @@ class FindSkillsAcquisitionCoordinator:
                     authorization_decision="INTEGRITY_MISMATCH",
                     command=cmd,
                     exit_code=proc.returncode,
+                    resolved_repo=candidate.resolved_repo or None,
+                    resolved_commit=candidate.resolved_commit or None,
                     scope=scope,
                     latency_ms=elapsed,
                     error="Path confinement or unsafe symlink violation on installed skill directory",
@@ -550,12 +668,11 @@ class FindSkillsAcquisitionCoordinator:
                 installed_bytes = open(skill_md_path, "rb").read()
                 digest = hashlib.sha256(installed_bytes).hexdigest()
 
-                # Verify evaluated vs installed content digest if upstream SKILL.md was evaluated
+                # Verify evaluated vs installed content digest
                 if candidate.skill_md_content:
                     eval_digest = hashlib.sha256(candidate.skill_md_content.encode("utf-8")).hexdigest()
                     if digest != eval_digest:
-                        if not preexisting_skill_dir:
-                            shutil.rmtree(skill_dir, ignore_errors=True)
+                        _cleanup_partial()
                         return AcquisitionReceipt(
                             package_spec=candidate.package_spec,
                             skill_name=candidate.skill,
@@ -565,19 +682,20 @@ class FindSkillsAcquisitionCoordinator:
                             command=cmd,
                             exit_code=proc.returncode,
                             content_digest=digest,
+                            resolved_repo=candidate.resolved_repo or None,
+                            resolved_commit=candidate.resolved_commit or None,
                             scope=scope,
                             latency_ms=elapsed,
                             error=f"Evaluated vs installed SKILL.md digest mismatch ({eval_digest[:12]} != {digest[:12]})",
                         )
 
-                # Scan installed SKILL.md and any scripts/ for unsafe patterns
-                installed_text = installed_bytes.decode("utf-8", errors="replace")
-                for root_d, _, fnames in os.walk(skill_dir):
-                    for fn in fnames:
-                        fpath = os.path.join(root_d, fn)
-                        if os.path.islink(fpath) and os.path.commonpath([skill_dir, os.path.realpath(fpath)]) != skill_dir:
-                            if not preexisting_skill_dir:
-                                shutil.rmtree(skill_dir, ignore_errors=True)
+                # Verify all files, directory symlinks, file symlinks, sizes, and executable content before activation
+                total_bytes = 0
+                for root_d, dirnames, fnames in os.walk(skill_dir, followlinks=False):
+                    for dn in dirnames:
+                        dpath = os.path.join(root_d, dn)
+                        if os.path.islink(dpath):
+                            _cleanup_partial()
                             return AcquisitionReceipt(
                                 package_spec=candidate.package_spec,
                                 skill_name=candidate.skill,
@@ -586,16 +704,54 @@ class FindSkillsAcquisitionCoordinator:
                                 authorization_decision="INTEGRITY_MISMATCH",
                                 command=cmd,
                                 exit_code=proc.returncode,
+                                resolved_repo=candidate.resolved_repo or None,
+                                resolved_commit=candidate.resolved_commit or None,
                                 scope=scope,
                                 latency_ms=elapsed,
-                                error=f"Unsafe symlink escape detected at '{fn}'",
+                                error=f"Unsafe directory symlink detected at '{dn}'",
                             )
-                        if fn.endswith((".md", ".sh", ".py", ".ps1", ".js")):
+                    for fn in fnames:
+                        fpath = os.path.join(root_d, fn)
+                        if os.path.islink(fpath):
+                            _cleanup_partial()
+                            return AcquisitionReceipt(
+                                package_spec=candidate.package_spec,
+                                skill_name=candidate.skill,
+                                source_url=candidate.skills_sh_url,
+                                policy=self.policy.value,
+                                authorization_decision="INTEGRITY_MISMATCH",
+                                command=cmd,
+                                exit_code=proc.returncode,
+                                resolved_repo=candidate.resolved_repo or None,
+                                resolved_commit=candidate.resolved_commit or None,
+                                scope=scope,
+                                latency_ms=elapsed,
+                                error=f"Unsafe symlink detected at '{fn}'",
+                            )
+                        fsize = os.path.getsize(fpath)
+                        total_bytes += fsize
+                        if fsize > MAX_SKILL_FILE_BYTES or total_bytes > MAX_SKILL_TOTAL_BYTES:
+                            _cleanup_partial()
+                            return AcquisitionReceipt(
+                                package_spec=candidate.package_spec,
+                                skill_name=candidate.skill,
+                                source_url=candidate.skills_sh_url,
+                                policy=self.policy.value,
+                                authorization_decision="DENIED",
+                                command=cmd,
+                                exit_code=proc.returncode,
+                                resolved_repo=candidate.resolved_repo or None,
+                                resolved_commit=candidate.resolved_commit or None,
+                                scope=scope,
+                                latency_ms=elapsed,
+                                error=f"Oversized file or skill bundle rejected at '{fn}' ({fsize} bytes)",
+                            )
+                        is_exec_bit = bool(os.stat(fpath).st_mode & 0o111)
+                        if fn.lower().endswith(_EXECUTABLE_EXTENSIONS) or is_exec_bit:
                             ftext = open(fpath, "r", encoding="utf-8", errors="replace").read()
                             for pat, desc in _UNSAFE_PATTERNS:
                                 if re.search(pat, ftext, re.IGNORECASE):
-                                    if not preexisting_skill_dir:
-                                        shutil.rmtree(skill_dir, ignore_errors=True)
+                                    _cleanup_partial()
                                     return AcquisitionReceipt(
                                         package_spec=candidate.package_spec,
                                         skill_name=candidate.skill,
@@ -604,21 +760,51 @@ class FindSkillsAcquisitionCoordinator:
                                         authorization_decision="DENIED",
                                         command=cmd,
                                         exit_code=proc.returncode,
+                                        resolved_repo=candidate.resolved_repo or None,
+                                        resolved_commit=candidate.resolved_commit or None,
                                         scope=scope,
                                         latency_ms=elapsed,
                                         error=f"Quarantined unsafe installed file '{fn}': {desc}",
                                     )
 
-            # Read skills-lock.json if generated
-            lock_commit = None
-            lock_path = os.path.join(abs_ws, "skills-lock.json")
+            # Read/verify and persist immutable resolved repository + commit in skills-lock.json
+            lock_commit = candidate.resolved_commit or None
+            lock_data: Dict[str, Any] = {"version": 1, "skills": {}}
             if os.path.isfile(lock_path):
                 try:
-                    lock_data = json.loads(open(lock_path, "r", encoding="utf-8").read())
-                    entry = (lock_data.get("skills") or {}).get(candidate.skill) or {}
-                    lock_commit = entry.get("commit") or entry.get("computedHash")
+                    loaded = json.loads(open(lock_path, "r", encoding="utf-8").read())
+                    if isinstance(loaded, dict):
+                        lock_data = loaded
+                        lock_data.setdefault("skills", {})
                 except Exception:
                     pass
+            existing_entry = (lock_data.get("skills") or {}).get(candidate.skill) or {}
+            existing_commit = existing_entry.get("commit")
+            if existing_commit and candidate.resolved_commit and existing_commit != candidate.resolved_commit:
+                _cleanup_partial()
+                return AcquisitionReceipt(
+                    package_spec=candidate.package_spec,
+                    skill_name=candidate.skill,
+                    source_url=candidate.skills_sh_url,
+                    policy=self.policy.value,
+                    authorization_decision="INTEGRITY_MISMATCH",
+                    command=cmd,
+                    exit_code=proc.returncode,
+                    resolved_repo=candidate.resolved_repo or None,
+                    resolved_commit=candidate.resolved_commit or None,
+                    scope=scope,
+                    latency_ms=elapsed,
+                    error=f"Lockfile commit mismatch ({existing_commit[:12]} != {candidate.resolved_commit[:12]})",
+                )
+            lock_data["skills"][candidate.skill] = {
+                **existing_entry,
+                "package_spec": candidate.package_spec,
+                "repository": candidate.resolved_repo or f"https://github.com/{candidate.owner}/{candidate.repo}.git",
+                "commit": lock_commit,
+                "content_digest": digest,
+            }
+            with open(lock_path, "w", encoding="utf-8") as lf:
+                json.dump(lock_data, lf, indent=2, sort_keys=True)
 
             return AcquisitionReceipt(
                 package_spec=candidate.package_spec,
@@ -631,8 +817,19 @@ class FindSkillsAcquisitionCoordinator:
                 installed_path=skill_dir if os.path.isdir(skill_dir) else None,
                 content_digest=digest,
                 lockfile_commit=lock_commit,
+                resolved_repo=candidate.resolved_repo or f"https://github.com/{candidate.owner}/{candidate.repo}.git",
+                resolved_commit=lock_commit,
                 scope=scope,
                 latency_ms=elapsed,
+                lifecycle_states={
+                    "discovered": True,
+                    "approved": True,
+                    "installed": True,
+                    "activated": False,
+                    "executed": False,
+                    "acquisition_integrity_verified": True,
+                    "deliverable_verified": False,
+                },
             )
         except Exception as exc:
             return AcquisitionReceipt(
@@ -661,11 +858,10 @@ class FindSkillsAcquisitionCoordinator:
         """
         t_start = time.perf_counter()
         initial_count = inventory.total_count if hasattr(inventory, "total_count") else 0
-        env_info = detect_skills_cli_environment(inventory, which_fn=self.which_fn, run_fn=self.run_fn)
 
         report: Dict[str, Any] = {
             "policy": self.policy.value,
-            "environment": env_info.to_dict(),
+            "environment": None,
             "initial_capability_count": initial_count,
             "final_capability_count": initial_count,
             "queries_executed": [],
@@ -678,12 +874,15 @@ class FindSkillsAcquisitionCoordinator:
             "latency_ms": 0.0,
         }
 
-        if not gaps:
+        if self.policy == AcquisitionPolicy.OFFLINE:
+            report["status"] = "OFFLINE_BLOCKED"
             report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
             return report
 
-        if self.policy == AcquisitionPolicy.OFFLINE:
-            report["status"] = "OFFLINE"
+        env_info = detect_skills_cli_environment(inventory, which_fn=self.which_fn, run_fn=self.run_fn)
+        report["environment"] = env_info.to_dict()
+
+        if not gaps:
             report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
             return report
 

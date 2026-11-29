@@ -764,6 +764,9 @@ class LCSCoreBridge:
                                 approval_callback=app_cb,
                             )
                             if acquisition_report.get("acquired_skills"):
+                                for rec in acquisition_report.get("receipts", []):
+                                    if rec.get("authorization_decision") == "AUTHORIZED":
+                                        rec.setdefault("lifecycle_states", {})["activated"] = True
                                 # Host-independent inventory refresh across registered adapters + workspace .agents/skills
                                 try:
                                     from ..adapters.generic import GenericPOSIXAdapter

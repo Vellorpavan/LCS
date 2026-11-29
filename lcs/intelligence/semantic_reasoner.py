@@ -828,6 +828,7 @@ class SemanticReasoner:
                 if req_sc >= 35.0 or (obj_scores.get(om.urn, 0.0) >= 60.0 and req_sc >= 15.0):
                     strong_from_obj.append(om)
 
+            req_wants_testing = any(w in req_lower for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
             # Only scan inventory for this requirement if obj_matches didn't yield >= 2 strong hits
             if len(strong_from_obj) >= 2 or not hasattr(inventory, "search"):
                 merged = list(obj_matches)
@@ -839,6 +840,11 @@ class SemanticReasoner:
                     if rm.urn not in seen_m:
                         merged.append(rm)
                         seen_m.add(rm.urn)
+                if req_wants_testing:
+                    for tm in inventory.search("test", limit=6):
+                        if tm.urn not in seen_m:
+                            merged.append(tm)
+                            seen_m.add(tm.urn)
 
             skill_matches = [m for m in merged if getattr(m, "resource_type", None) != ResourceType.AGENT]
             if not skill_matches and hasattr(inventory, "search"):
@@ -848,7 +854,6 @@ class SemanticReasoner:
                     merged = exp_matches
             ordered_matches = skill_matches if skill_matches else merged
             req_covered = False
-            req_wants_testing = any(w in req_lower for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
 
             scored_candidates: List[Tuple[float, Any]] = []
             for m in ordered_matches:

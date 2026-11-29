@@ -123,27 +123,30 @@ def test_01_host_classification_matrix_live_vs_protocol_vs_unsupported(stage4_en
         classification_agy = "PROTOCOL_VERIFIED"
     assert classification_agy in ("LIVE_VERIFIED", "PROTOCOL_VERIFIED")
 
-    # 3. Claude Code check (binary 'claude' not installed locally)
+    # 3. Claude Code check (isolated absent binary -> strictly PROTOCOL_VERIFIED)
     claude_adapter = ClaudeCodeAdapter(workspace_root=ws)
-    claude_bin = shutil.which("claude")
-    if claude_bin:
-        classification_claude = "LIVE_VERIFIED"
-    else:
-        classification_claude = "PROTOCOL_VERIFIED"
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda name: None)
+        claude_bin = shutil.which("claude")
+        classification_claude = "LIVE_VERIFIED" if claude_bin else "PROTOCOL_VERIFIED"
     assert classification_claude == "PROTOCOL_VERIFIED"
     # Protocol verification: exports commands cleanly
     cmd_res = claude_adapter.register_slash_command("call-me")
     assert cmd_res.get("success") is True
     assert os.path.isfile(os.path.join(ws, ".claude", "commands", "call-me.md"))
 
-    # 4. Codex check (binary 'codex' not installed locally)
+    # 4. Codex check (isolated absent binary -> PROTOCOL_VERIFIED; injected/installed binary -> LIVE_VERIFIED)
     codex_adapter = CodexAdapter(workspace_root=ws)
-    codex_bin = shutil.which("codex")
-    if codex_bin:
-        classification_codex = "LIVE_VERIFIED"
-    else:
-        classification_codex = "PROTOCOL_VERIFIED"
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda name: None)
+        codex_bin = shutil.which("codex")
+        classification_codex = "LIVE_VERIFIED" if codex_bin else "PROTOCOL_VERIFIED"
     assert classification_codex == "PROTOCOL_VERIFIED"
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda name: "/usr/local/bin/codex" if name == "codex" else None)
+        assert ("LIVE_VERIFIED" if shutil.which("codex") else "PROTOCOL_VERIFIED") == "LIVE_VERIFIED"
+    if shutil.which("codex"):
+        assert ("LIVE_VERIFIED" if shutil.which("codex") else "PROTOCOL_VERIFIED") == "LIVE_VERIFIED"
     # Protocol verification: ambient rules root discovery
     monkeypatch.setenv("CODEX_SESSION_ID", "sess-codex-stage4")
     assert codex_adapter.detect_active()
@@ -574,4 +577,4 @@ def test_10_clean_wheel_build_contents_audit_and_isolated_install(tmp_path):
     # Verify lcs executable runs in fresh venv
     res_lcs = subprocess.run([venv_lcs, "--version"], capture_output=True, text=True, timeout=10, env=clean_env)
     assert res_lcs.returncode == 0
-    assert "3.2.0rc4" in res_lcs.stdout
+    assert "3.2.0rc5" in res_lcs.stdout

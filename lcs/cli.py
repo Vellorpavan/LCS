@@ -1078,14 +1078,15 @@ def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
             return 1
         if getattr(args, "raw_json", False):
             print(json.dumps(receipt, indent=2))
-            return 0 if (receipt.get("is_verified") and receipt.get("verification_state") == "VERIFIED") else 1
+            return 0 if (receipt.get("is_verified") and receipt.get("verification_state") == "VERIFIED" and not receipt.get("is_stale")) else 1
         print("=" * 72)
         print(" CALL ME — PERSISTED VERIFICATION RECEIPT")
         print("=" * 72)
         print(f"  Run ID:              {receipt.get('run_id')}")
         print(f"  Verification ID:     {receipt.get('verification_id')}")
         print(f"  Verification State:  {receipt.get('verification_state')}")
-        print(f"  Verified Deliverable: {'YES' if receipt.get('is_verified') else 'NO'}")
+        print(f"  Historical Verified: {'YES' if receipt.get('historical_verified', receipt.get('is_verified')) else 'NO'}")
+        print(f"  Currently Valid:     {'YES' if receipt.get('currently_valid', not receipt.get('is_stale')) else 'NO (STALE)'}")
         print(f"  Fulfillment Status:  {receipt.get('fulfillment_status', 'UNFULFILLED')}")
         print(f"  Objective Fulfilled: {'YES' if receipt.get('objective_fulfilled') else 'NO'}")
         if receipt.get("cas_receipt_digest"):
@@ -1095,7 +1096,7 @@ def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
         for ev in receipt.get("evidence", []):
             mark = "✓" if ev.get("passed") else "✗"
             print(f"  [{mark}] [Tier {ev.get('tier')}] {ev.get('criterion')} -> {ev.get('details')}")
-        return 0 if (receipt.get("is_verified") and receipt.get("verification_state") == "VERIFIED") else 1
+        return 0 if (receipt.get("is_verified") and receipt.get("verification_state") == "VERIFIED" and not receipt.get("is_stale")) else 1
 
     res = ctx.call_me.verify_deliverables(
         run_id=run_id,
