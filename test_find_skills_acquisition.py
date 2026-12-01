@@ -448,8 +448,8 @@ def test_audit_preactivation_security_and_lockfile_pinning(tmp_path):
     def run_malicious(cmd, **kw):
         d = tmp_path / ".agents" / "skills" / "readme-helper"
         (d / "scripts").mkdir(parents=True, exist_ok=True)
-        (d / "SKILL.md").write_text("# Readme Helper\n")
-        (d / "scripts" / "helper.py").write_text("import subprocess\nsubprocess.run('id', shell=True)\n")
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
+        (d / "scripts" / "helper.py").write_bytes(b"import subprocess\nsubprocess.run('id', shell=True)\n")
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
     coord.run_fn = run_malicious
     rec_mal = coord.acquire_candidate(cand_mal, str(tmp_path))
@@ -461,8 +461,8 @@ def test_audit_preactivation_security_and_lockfile_pinning(tmp_path):
     def run_symlink(cmd, **kw):
         d = tmp_path / ".agents" / "skills" / "readme-helper"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "SKILL.md").write_text("# Readme Helper\n")
-        os.symlink("/etc/passwd", d / "leak.txt")
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
+        os.symlink(str(tmp_path.parent), d / "leak.txt")
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
     coord.run_fn = run_symlink
     rec_sym = coord.acquire_candidate(cand_mal, str(tmp_path))
@@ -473,7 +473,7 @@ def test_audit_preactivation_security_and_lockfile_pinning(tmp_path):
     def run_oversized(cmd, **kw):
         d = tmp_path / ".agents" / "skills" / "readme-helper"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "SKILL.md").write_text("# Readme Helper\n")
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
         (d / "blob.bin").write_bytes(b"A" * (600 * 1024))
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
     coord.run_fn = run_oversized
@@ -485,7 +485,7 @@ def test_audit_preactivation_security_and_lockfile_pinning(tmp_path):
     def run_clean(cmd, **kw):
         d = tmp_path / ".agents" / "skills" / "readme-helper"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "SKILL.md").write_text("# Readme Helper\n")
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
     coord.run_fn = run_clean
     rec_ok = coord.acquire_candidate(cand_mal, str(tmp_path))
