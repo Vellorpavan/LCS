@@ -63,16 +63,18 @@ Full backward compatibility is preserved for canonical `lcs` commands (`lcs call
 
 ---
 
-## Key Features (`v3.2.0rc3` Published + `v3.2.0rc4` Candidate)
+## Key Features (`v3.2.0rc4` Published + `v3.2.0rc5` Candidate)
 
 1. **Universal Local-First Setup (`lcs setup`)**:
    - Install once globally (`~/.lcs`) with automatic project-local state fallback (`./.lcs`).
    - Idempotent configuration management, health diagnostics (`lcs setup --check`), and self-healing repair (`lcs setup --repair`).
-2. **Official Vercel Find Skills Integration (`v3.2.0rc4` Candidate)**:
+2. **Official Vercel Find Skills Integration & Security Hardening (`v3.2.0rc5` Candidate)**:
    - Detects uncovered requirement clauses during planning (`call-me-plan` / `plan_call_me`) and queries `vercel-labs/skills` (`skills@1.4.4`) on demand.
+   - Resolves and pins each external skill candidate to an immutable 40-character Git commit SHA (`resolve_upstream_commit`) before evaluation and installation, recording `repository`, `commit`, and `content_digest` in `skills-lock.json`.
    - Applies pre-ranking semantic eligibility filtering (`assess_semantic_eligibility`) across both local and external candidates.
-   - Enforces `CALL_ME_ACQUISITION_POLICY=ASK` by default (`APPROVAL_REQUIRED` with `0` unapproved installs); supports `TRUSTED_AUTO` (`DEFAULT_TRUSTED_OWNERS`: `vercel-labs`, `anthropics`, `github`, `microsoft`, `openai` — note: trusted ownership is an allowlist for auto-approval, not a guarantee of safety) and `OFFLINE`.
-   - Refreshes the local capability inventory and replans into the active DAG within the same invocation once authorized.
+   - Enforces `CALL_ME_ACQUISITION_POLICY=ASK` by default (`APPROVAL_REQUIRED` with `0` unapproved installs); supports `TRUSTED_AUTO` (exact `DEFAULT_TRUSTED_OWNERS` matching: `vercel-labs`, `anthropics`, `github`, `microsoft`, `openai` — note: trusted ownership governs auto-approval only, not a guarantee of safety) and `OFFLINE` (`OFFLINE_BLOCKED` with zero subprocess/network calls).
+   - Inspects all installed files, directory/file symlinks, file/bundle sizes, and extended script/executable patterns before activation; quarantines and cleans up rejected packages without touching pre-existing user files.
+   - Tracks explicit acquisition lifecycle states (`discovered`, `approved`, `installed`, `activated`, `executed`, `acquisition_integrity_verified`, `deliverable_verified`) and refreshes local inventory within the same invocation once authorized.
 3. **Pluggable Host Adapter Contract & Cross-Agent Context Hydration**:
    - Declarative JSON/YAML adapter specifications with path-traversal and shell-injection guards, plus seamless context transfer across hosts.
 4. **Universal Model Context Protocol (MCP) Interface (`lcs serve-mcp`)**:
@@ -81,9 +83,10 @@ Full backward compatibility is preserved for canonical `lcs` commands (`lcs call
    - Cross-process file locking on POSIX (`fcntl.flock`) and Windows (`kernel32.LockFileEx`).
 6. **Local & Acquired Multi-Skill Composition + Bidirectional Sync**:
    - Topological wave scheduling (`Phase 0` components -> `Phase 1` assembly -> `Phase 2` verification) across local and acquired skills, with `ProjectContractManager` interface mutation invalidation (`NEEDS_UPDATE`) and evidence-backed adaptation (`mark_component_adapted`).
-7. **Objective Fulfillment Verification & Persistent Receipt Inspection (`v3.2.0rc4` Candidate)**:
+7. **Objective Fulfillment Verification & Artifact-Drift Invalidation (`v3.2.0rc5` Candidate)**:
    - Distinguishes raw artifact/test exit codes from genuine objective fulfillment (`FULFILLED`, `PARTIAL_SUBSTITUTE`, `UNFULFILLED`), blocking weaker fallback substitutes and skipped mandatory tests.
    - Persists cryptographic SHA-256 receipts in SQLite and CAS, inspectable from a separate process via `lcs --root <dir> call-me-verify <run-id> --workspace <dir> --inspect --format-json`.
+   - Re-verifies persisted `file_digests` against current disk state and contract staleness (`historical_verified` vs. `currently_valid` / `is_stale`), returning nonzero exit code `1` when deliverables have drifted.
 
 ---
 
@@ -136,13 +139,13 @@ To prevent ambiguity between simulated adapters and real-world execution, LCS ma
 ## Installation & Setup
 
 > [!NOTE]
-> Call Me is **not** published on PyPI or npm. Install from GitHub Releases (`v3.2.0rc3` is the latest published experimental release) or a source checkout.
+> Call Me is **not** published on PyPI or npm. Install from GitHub Releases (`v3.2.0rc4` is the latest published experimental release) or a source checkout.
 
 ### 1. Installation (macOS, Linux & Windows)
 
 **macOS & Linux (`install.sh`):**
 ```bash
-git clone --branch v3.2.0rc3 --depth 1 https://github.com/Vellorpavan/LCS.git
+git clone --branch v3.2.0rc4 --depth 1 https://github.com/Vellorpavan/LCS.git
 cd LCS
 chmod +x install.sh && ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -151,7 +154,7 @@ call-me --version && lcs --version
 
 **Windows (`install.ps1` in PowerShell):**
 ```powershell
-git clone --branch v3.2.0rc3 --depth 1 https://github.com/Vellorpavan/LCS.git
+git clone --branch v3.2.0rc4 --depth 1 https://github.com/Vellorpavan/LCS.git
 Set-Location LCS
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 $env:Path = "$HOME\.local\bin;" + $env:Path
@@ -340,16 +343,17 @@ LCS runs automated CI testing across all supported operating systems and Python 
 
 ---
 
-## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc3` Published / `v3.2.0rc4` Candidate)
+## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc4` Published / `v3.2.0rc5` Candidate)
 
 > [!NOTE]
-> **`v3.2.0rc3` is the latest published experimental release candidate**; `v3.2.0rc4` is a release-candidate preparation on `feat/find-skills-acquisition` (cross-platform CI pending). All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
+> **`v3.2.0rc4` is the latest published experimental release candidate**; `v3.2.0rc5` is a security and verification integrity release-candidate preparation on `feat/rc5-security-hardening`. All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
 
 ### What Is Tested vs. Pending
-- **Cross-Platform Automated Test Suite**: `v3.2.0rc3` passed the 15-job CI matrix across Ubuntu, macOS, and Windows (Python 3.10–3.13) + 3 platform installer jobs. `v3.2.0rc4` CI execution is pending branch push/PR verification.
-- **Native Host Subagent Execution vs. Fresh-Session Slash-Command Trace**: Multi-agent dispatch (`invoke_subagent`), multi-skill pairing, and synchronized contract adaptation have been **demonstrated on Google Antigravity**, while a genuine fresh-session Antigravity UI `/call-me` end-to-end trace remains a manual acceptance item. Adapters for Claude Code, OpenCode, Codex, and custom hosts are **protocol/template-verified** and do not share identical native subagent APIs.
+- **Cross-Platform Automated Test Suite**: `v3.2.0rc4` passed the 15-job CI matrix across Ubuntu, macOS, and Windows (Python 3.10–3.13) + 3 platform installer jobs. `v3.2.0rc5` adds environment-independent host classification tests and security/drift regression coverage (cross-platform CI pending branch push/PR verification).
+- **Live-Verified vs. Fixture-Verified Mechanisms**: Real `npx skills@1.4.4` discovery/pinned acquisition, real Playwright Chromium E2E, Antigravity subagent delegation + bidirectional contract sync, and separate-process `--inspect` artifact-drift invalidation are **live-verified**; malicious script quarantine, symlink/traversal/oversized-file rejection, `OFFLINE` zero-subprocess blocking, and `TRUSTED_AUTO` lookalike/unresolvable-ref rejection are **fixture-verified** in automated tests.
+- **Native Host Subagent Execution vs. Fresh-Session Slash-Command Trace**: Multi-agent dispatch (`invoke_subagent`) and synchronized contract adaptation have been **demonstrated on Google Antigravity**, while a genuine fresh-session Antigravity UI `/call-me` end-to-end trace remains a manual acceptance item. Adapters for Claude Code, OpenCode, Codex, and custom hosts are **protocol/template-verified** and do not share identical native subagent APIs.
 - **External Acquisition Integrity & Confinement Limitations**:
-  - `npx skills@1.4.4 add` resolves from upstream repository HEAD unless pinned (commit/hash is recorded post-install in `skills-lock.json`); `SKILL.md` is digest-checked against the evaluated upstream `SKILL.md`, while supporting scripts outside `SKILL.md` are pattern/symlink-scanned post-install rather than pre-hashed before download.
+  - `npx skills@1.4.4 add` does not accept a commit hash argument directly; Call Me resolves and pins the 40-char commit SHA before install, fetches `SKILL.md` from that immutable commit URL, verifies `SKILL.md` digest + scans all installed files/symlinks/sizes before activation, and writes `repository` + `commit` + `content_digest` to `skills-lock.json`. This provides strong integrity binding for `SKILL.md` and pre-activation hygiene, not full OS-level sandboxing or complete supply-chain security.
   - `DEFAULT_TRUSTED_OWNERS` (`vercel-labs`, `anthropics`, `github`, `microsoft`, `openai`) governs `TRUSTED_AUTO` auto-approval only and is **not** a guarantee of safety. `ASK` remains the default policy.
   - Call Me enforces **application-level** security controls (canonical path confinement via `os.path.commonpath`, `os.path.islink` / `O_NOFOLLOW`, environment allowlisting) and does **not** provide OS/kernel-level sandboxing (containers, seccomp, or Seatbelt).
 - **Selection Intelligence & Benchmark Limitations**:

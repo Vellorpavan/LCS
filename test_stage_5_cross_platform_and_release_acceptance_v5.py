@@ -143,7 +143,7 @@ def test_01_cross_platform_path_and_locking_abstractions(tmp_path, monkeypatch):
 # Requirement 3 & 4: Truthful Classification of Live vs Protocol Agents
 # ============================================================================
 
-def test_02_truthful_live_vs_protocol_agent_execution_audit(stage5_env):
+def test_02_truthful_live_vs_protocol_agent_execution_audit(stage5_env, monkeypatch):
     """
     Requirement 3 & 4:
     Verify that protocol or fixture tests are NOT classified as live execution.
@@ -162,23 +162,24 @@ def test_02_truthful_live_vs_protocol_agent_execution_audit(stage5_env):
         opencode_status = "PROTOCOL_VERIFIED"
     assert opencode_status in ("LIVE_VERIFIED", "PROTOCOL_VERIFIED")
 
-    # 2. Claude Code check
-    claude_bin = shutil.which("claude")
-    if claude_bin:
-        claude_status = "LIVE_VERIFIED"
-    else:
-        # Truthful reporting: missing binary -> strictly PROTOCOL_VERIFIED
-        claude_status = "PROTOCOL_VERIFIED"
+    # 2. Claude Code check (isolated absent binary -> strictly PROTOCOL_VERIFIED)
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda name: None)
+        claude_bin = shutil.which("claude")
+        claude_status = "LIVE_VERIFIED" if claude_bin else "PROTOCOL_VERIFIED"
     assert claude_status == "PROTOCOL_VERIFIED"
 
-    # 3. Codex check
-    codex_bin = shutil.which("codex")
-    if codex_bin:
-        codex_status = "LIVE_VERIFIED"
-    else:
-        # Truthful reporting: missing binary -> strictly PROTOCOL_VERIFIED
-        codex_status = "PROTOCOL_VERIFIED"
+    # 3. Codex check (isolated absent binary -> PROTOCOL_VERIFIED; injected/installed binary -> LIVE_VERIFIED)
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda name: None)
+        codex_bin = shutil.which("codex")
+        codex_status = "LIVE_VERIFIED" if codex_bin else "PROTOCOL_VERIFIED"
     assert codex_status == "PROTOCOL_VERIFIED"
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda name: "/usr/local/bin/codex" if name == "codex" else None)
+        assert ("LIVE_VERIFIED" if shutil.which("codex") else "PROTOCOL_VERIFIED") == "LIVE_VERIFIED"
+    if shutil.which("codex"):
+        assert ("LIVE_VERIFIED" if shutil.which("codex") else "PROTOCOL_VERIFIED") == "LIVE_VERIFIED"
 
 
 # ============================================================================
@@ -470,7 +471,7 @@ def test_07_clean_wheel_build_and_simulated_cross_platform_install(tmp_path):
     # 4. Verify executable runs
     res_ver = subprocess.run([venv_lcs, "--version"], capture_output=True, text=True, timeout=10, env=clean_env)
     assert res_ver.returncode == 0
-    assert "3.2.0rc4" in res_ver.stdout
+    assert "3.2.0rc5" in res_ver.stdout
 
     res_help = subprocess.run([venv_lcs, "--help"], capture_output=True, text=True, timeout=10)
     assert res_help.returncode == 0

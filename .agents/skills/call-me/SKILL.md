@@ -18,7 +18,7 @@ When the user invokes `/call-me <objective>`, execute the full closed-loop multi
 
 ## Orchestration Protocol
 
-### Phase 1: Host-Assisted Semantic Reasoning & Structured Plan
+### Phase 1: Request Structured Plan (Host-Assisted Semantic Reasoning)
 Request the structured DAG plan and execution waves from Call Me:
 ```bash
 command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --format-json || python3 -m lcs.cli call-me-plan "$*" --format-json
@@ -27,13 +27,14 @@ Parse the JSON response. Extract:
 - `request_id`: Unique run identifier.
 - `workspace_root`: Authorized workspace directory.
 - `semantic_reasoning`: Decomposed `requirements`, `selections` (with `agent_id`, `paired_skills`, `justification`), `rejected_candidates`, and `gaps`.
+- `acquisition_report`: If external skill discovery ran, check `status` (`APPROVAL_REQUIRED`, `ACQUIRED`, `OFFLINE_BLOCKED`, `DENIED`) and `receipts` (`resolved_commit`, `lifecycle_states`). Never execute or activate unapproved/quarantined skills.
 - `execution_waves`: Ordered topological stages `[[step_id, ...], ...]`.
 - `dag_edges`: Dependency pairs `[[from_step, to_step], ...]`.
 - `steps`: Step specifications containing `capability_urn`, `role`, `agent_id`, `paired_skills`, `instructions`, `expected_deliverables`, and `verification_criteria`.
 
-If `semantic_reasoning.gaps` is non-empty, evaluate whether authorized discovery can acquire the missing capability or report the capability gap transparently. If planning fails or returns an error, stop immediately and report the failure.
+If `acquisition_report.status == "APPROVAL_REQUIRED"`, present the candidate `package_spec` and `source_url` to the user for explicit approval before resuming. If planning fails or returns an error, stop immediately and report the failure.
 
-### Phase 2: Closed-Loop Execution & Synchronized Adaptation by Waves
+### Phase 2: Closed-Loop Execution by Waves & Synchronized Adaptation
 Iterate through each wave in `execution_waves` sequentially:
 1. For each step in the wave:
    - When native specialist agent dispatch is supported (`invoke_subagent`):
@@ -51,17 +52,19 @@ Iterate through each wave in `execution_waves` sequentially:
      - Execute the hydrated instructions directly within the coordinator turn, strictly confined to `workspace_root` and producing the declared deliverables.
 2. Every step must create or update real physical files in the workspace. An instruction handoff alone must not be marked as completed physical work.
 
-### Phase 3: Artifact & Functional Verification Gate
+### Phase 3: Deliverable & Test Verification Gate (Artifact & Fulfillment)
 Once all waves complete, invoke LCS's closed-loop verification gate (which inherits mandatory plan deliverables, required test commands, and contract synchronization state):
 ```bash
-command -v call-me >/dev/null 2>&1 && call-me verify "<request_id>" --workspace "<workspace_root>" --format-json || python3 -m lcs.cli call-me-verify "<request_id>" --workspace "<workspace_root>" --format-json
+command -v lcs >/dev/null 2>&1 && lcs --root "<workspace_root>" call-me-verify "<request_id>" --workspace "<workspace_root>" --files <expected_files...> --commands "<verification_commands...>" --format-json || python3 -m lcs.cli --root "<workspace_root>" call-me-verify "<request_id>" --workspace "<workspace_root>" --files <expected_files...> --commands "<verification_commands...>" --format-json
 ```
 The verification gate strictly enforces:
 - Path confinement (rejects directory traversal `..`, sibling prefix collisions, symlink escapes, and NTFS ADS streams).
 - Physical file existence and non-emptiness (>0 bytes) with cryptographic SHA-256 digests (`artifact_verified`).
 - Automated functional test command execution exiting with code 0 under authorized test binaries (`functional_verified`).
+- Objective-level fulfillment (`objective_fulfilled: true`, `fulfillment_status: "FULFILLED"`), rejecting weaker fallback substitutes and skipped mandatory tests.
 - Zero stale (`NEEDS_UPDATE`) contract components in `.lcs/project_contract.json`.
 
-### Phase 4: Truthful Outcome Reporting
-- If the verification gate passes (`is_verified: true` and `state: VERIFIED`), report SUCCESS with the run ID, list of verified files, and test results.
-- If verification fails (missing files, empty files, failed tests, or governance violations), report FAILURE with diagnostic evidence. Never report SUCCEEDED when verification has failed or deliverables are missing.
+### Phase 4: Truthful Outcome Reporting & Receipt Inspection
+- If verification passes (`is_verified: true`, `objective_fulfilled: true`, `is_stale: false`), report SUCCESS with the run ID, `cas_receipt_digest`, verified files, and test results.
+- Persisted receipts can be audited anytime from a separate process via `lcs --root "<workspace_root>" call-me-verify "<request_id>" --workspace "<workspace_root>" --inspect --format-json` (returns nonzero if `is_stale: true` or `currently_valid: false`).
+- If verification fails or is stale, report FAILURE with diagnostic evidence. Never report SUCCEEDED when verification has failed, deliverables drifted, or deliverables are missing.

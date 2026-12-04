@@ -353,10 +353,12 @@ class VerificationAuditStore:
                         sub_reason = part[len("reason="):].strip()
                 break
 
-        return {
+        res_dict = {
             "verification_id": v_id,
             "run_id": r_id,
             "is_verified": bool(is_ver),
+            "historical_verified": bool(is_ver),
+            "currently_valid": bool(is_ver),
             "verification_state": v_state,
             "objective_fulfilled": obj_fulfilled,
             "fulfillment_status": fulfill_status,
@@ -367,5 +369,47 @@ class VerificationAuditStore:
             "verification_commands": json.loads(v_cmds_json),
             "evidence": ev_list,
             "cas_receipt_digest": cas_dig,
-            "verified_at": v_at
+            "verified_at": v_at,
+            "is_stale": False,
+            "drifted_files": [],
+            "stale_reason": None,
         }
+
+        # Re-verify current disk state so changed/deleted artifacts or stale contracts invalidate stale receipts
+        active_ws = os.path.abspath(workspace_root or ws_root)
+        drifted: List[str] = []
+        for rel_path, expected_sha in (res_dict["file_digests"] or {}).items():
+            full_path = os.path.abspath(os.path.join(active_ws, rel_path))
+            if os.path.commonpath([active_ws, full_path]) != active_ws or not os.path.isfile(full_path):
+                drifted.append(rel_path)
+                continue
+            try:
+                actual_sha = hashlib.sha256(open(full_path, "rb").read()).hexdigest()
+                if actual_sha != expected_sha:
+                    drifted.append(rel_path)
+            except Exception:
+                drifted.append(rel_path)
+
+        if drifted:
+            res_dict["is_stale"] = True
+            res_dict["currently_valid"] = False
+            res_dict["drifted_files"] = drifted
+            res_dict["objective_fulfilled"] = False
+            res_dict["fulfillment_status"] = "UNFULFILLED"
+            res_dict["stale_reason"] = f"Deliverable artifact changed or missing since verification: {drifted}"
+
+        contract_file = os.path.join(active_ws, ".lcs", "project_contract.json")
+        if os.path.isfile(contract_file):
+            try:
+                from ..sync.contract import ProjectContractManager
+                stale_comps = ProjectContractManager(active_ws).get_stale_components()
+                if stale_comps:
+                    res_dict["is_stale"] = True
+                    res_dict["currently_valid"] = False
+                    res_dict["objective_fulfilled"] = False
+                    res_dict["fulfillment_status"] = "UNFULFILLED"
+                    res_dict["stale_reason"] = f"Stale contract components require adaptation: {[c.get('name') for c in stale_comps]}"
+            except Exception:
+                pass
+
+        return res_dict

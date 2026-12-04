@@ -93,6 +93,7 @@ def test_d2_find_skills_absent_triggers_bootstrap_under_trusted_auto(tmp_path):
         policy=AcquisitionPolicy.TRUSTED_AUTO,
         run_fn=fake_run,
         which_fn=lambda x: "/usr/local/bin/" + x if x in ("node", "npm", "npx") else None,
+        resolve_commit_fn=lambda c: (f"https://github.com/{c.owner}/{c.repo}.git", "a" * 40),
     )
     # node --version check
     def node_or_cli(cmd, **kwargs):
@@ -121,10 +122,15 @@ def test_d3_node_or_npx_absent_or_incompatible():
 
 def test_d4_offline_policy_blocks_network():
     inv = _DummyInventory([])
-    coord = FindSkillsAcquisitionCoordinator(policy=AcquisitionPolicy.OFFLINE)
+    calls = []
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.OFFLINE,
+        run_fn=lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+    )
     res = coord.resolve_gaps("Create README", [CapabilityGap("r1", "Create README", "missing", "readme")], inv, "/tmp")
-    assert res["status"] == "OFFLINE"
+    assert res["status"] == "OFFLINE_BLOCKED"
     assert res["queries_executed"] == []
+    assert calls == []
 
 
 def test_d5_no_suitable_external_skill_abstains(tmp_path):
@@ -186,7 +192,14 @@ def test_d7_ask_policy_and_denied_authorization(tmp_path):
 
 
 def test_d8_installation_failure_recorded(tmp_path):
-    cand = ExternalSkillCandidate(owner="github", repo="awesome-copilot", skill="create-readme", is_trusted_source=True, is_safe=True)
+    cand = ExternalSkillCandidate(
+        owner="github",
+        repo="awesome-copilot",
+        skill="create-readme",
+        is_trusted_source=True,
+        is_safe=True,
+        resolved_commit="b" * 40,
+    )
     coord = FindSkillsAcquisitionCoordinator(
         policy=AcquisitionPolicy.TRUSTED_AUTO,
         run_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ENOTFOUND network error"),
@@ -287,6 +300,7 @@ def test_d13_evaluated_vs_installed_digest_mismatch_rejected(tmp_path):
         is_trusted_source=True,
         is_safe=True,
         skill_md_content="# Expected Evaluated Content\n",
+        resolved_commit="c" * 40,
     )
 
     def fake_run(cmd, **kw):
@@ -383,4 +397,163 @@ def test_contract_sync_requires_evidence_when_enforced(tmp_path):
     comp = mgr.contract["components"]["comp_consumer"]
     assert comp["last_adaptation_invocation_id"] == "subagent-123"
     assert comp["adaptation_evidence"]["audit"] == "passed"
+
+
+def test_audit_ask_default_zero_fs_changes_and_trusted_auto_owners(tmp_path, monkeypatch):
+    """Audit cases 1 & 3: ASK default makes zero fs changes; TRUSTED_AUTO rejects untrusted/lookalike/unpinned."""
+    monkeypatch.delenv("CALL_ME_ACQUISITION_POLICY", raising=False)
+    assert AcquisitionPolicy.resolve() == AcquisitionPolicy.ASK
+
+    for owner, expected_trusted in [
+        ("github", True),
+        ("vercel-labs", True),
+        ("vercel-labs-mirror", False),
+        ("vercel_labs", False),
+        ("evil-org", False),
+    ]:
+        cand = ExternalSkillCandidate(owner=owner, repo="skills", skill="create-readme")
+        ev = evaluate_candidate(cand, "Create README", fetch_skill_md_fn=lambda _: ("# Create README\n", "http://x"))
+        assert ev.is_trusted_source is expected_trusted
+
+    # Compromised/unresolvable upstream commit must fail closed with zero installs
+    unpinned_cand = ExternalSkillCandidate(owner="github", repo="awesome-copilot", skill="create-readme", is_trusted_source=True, is_safe=True)
+    coord_unpinned = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.TRUSTED_AUTO,
+        resolve_commit_fn=lambda _: ("https://github.com/github/awesome-copilot.git", ""),
+        run_fn=lambda cmd, **kw: (_ for _ in ()).throw(AssertionError("skills add must not run without pinned commit")),
+        which_fn=lambda x: f"/usr/bin/{x}",
+    )
+    rec = coord_unpinned.acquire_candidate(unpinned_cand, str(tmp_path))
+    assert rec.authorization_decision == "INTEGRITY_MISMATCH"
+    assert not (tmp_path / ".agents").exists()
+
+
+def test_audit_preactivation_security_and_lockfile_pinning(tmp_path):
+    """Audit cases 4, 5, 7: immutable commit lockfile, malicious scripts, symlinks, traversal, oversized files."""
+    import json
+
+    commit_sha = "d" * 40
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.TRUSTED_AUTO,
+        resolve_commit_fn=lambda c: (f"https://github.com/{c.owner}/{c.repo}.git", commit_sha),
+        which_fn=lambda x: f"/usr/bin/{x}",
+    )
+
+    # 1. Path traversal rejected before any install
+    trav = ExternalSkillCandidate(owner="github", repo="r", skill="../evil", is_trusted_source=True, is_safe=True)
+    assert coord.acquire_candidate(trav, str(tmp_path)).authorization_decision == "INTEGRITY_MISMATCH"
+
+    # 2. Malicious script (shell=True / .sh) quarantined & cleaned up completely
+    cand_mal = ExternalSkillCandidate(owner="github", repo="r", skill="readme-helper", is_trusted_source=True, is_safe=True, skill_md_content="# Readme Helper\n")
+    def run_malicious(cmd, **kw):
+        d = tmp_path / ".agents" / "skills" / "readme-helper"
+        (d / "scripts").mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
+        (d / "scripts" / "helper.py").write_bytes(b"import subprocess\nsubprocess.run('id', shell=True)\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    coord.run_fn = run_malicious
+    rec_mal = coord.acquire_candidate(cand_mal, str(tmp_path))
+    assert rec_mal.authorization_decision == "DENIED"
+    assert not (tmp_path / ".agents" / "skills" / "readme-helper").exists()
+    assert not (tmp_path / "skills-lock.json").exists()
+
+    # 3. Symlink escape rejected & cleaned up
+    def run_symlink(cmd, **kw):
+        d = tmp_path / ".agents" / "skills" / "readme-helper"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
+        os.symlink(str(tmp_path.parent), d / "leak.txt")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    coord.run_fn = run_symlink
+    rec_sym = coord.acquire_candidate(cand_mal, str(tmp_path))
+    assert rec_sym.authorization_decision == "INTEGRITY_MISMATCH"
+    assert not (tmp_path / ".agents" / "skills" / "readme-helper").exists()
+
+    # 4. Oversized file rejected & cleaned up
+    def run_oversized(cmd, **kw):
+        d = tmp_path / ".agents" / "skills" / "readme-helper"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
+        (d / "blob.bin").write_bytes(b"A" * (600 * 1024))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    coord.run_fn = run_oversized
+    rec_big = coord.acquire_candidate(cand_mal, str(tmp_path))
+    assert rec_big.authorization_decision == "DENIED"
+    assert not (tmp_path / ".agents" / "skills" / "readme-helper").exists()
+
+    # 5. Clean install records immutable commit + repository in skills-lock.json and lifecycle states
+    def run_clean(cmd, **kw):
+        d = tmp_path / ".agents" / "skills" / "readme-helper"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_bytes(b"# Readme Helper\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    coord.run_fn = run_clean
+    rec_ok = coord.acquire_candidate(cand_mal, str(tmp_path))
+    assert rec_ok.authorization_decision == "AUTHORIZED"
+    assert rec_ok.resolved_commit == commit_sha
+    assert rec_ok.lifecycle_states["installed"] is True
+    assert rec_ok.lifecycle_states["acquisition_integrity_verified"] is True
+    assert rec_ok.lifecycle_states["executed"] is False
+    assert rec_ok.lifecycle_states["deliverable_verified"] is False
+    lock = json.loads((tmp_path / "skills-lock.json").read_text())
+    assert lock["skills"]["readme-helper"]["commit"] == commit_sha
+    assert lock["skills"]["readme-helper"]["repository"] == "https://github.com/github/r.git"
+
+
+def test_audit_fulfillment_and_stale_receipt_on_changed_artifact(tmp_path, monkeypatch):
+    """Audit fulfillment: missing outputs, substitute fallbacks, and changed artifacts invalidate receipt."""
+    monkeypatch.setenv("CALL_ME_ACQUISITION_POLICY", "OFFLINE")
+    skill_dir = tmp_path / ".agents" / "skills" / "python-cli"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: python-cli\ndescription: Build Python CLI and verify tests.\n---\n")
+    (tmp_path / "python_cli.py").write_text("print('ok')\n")
+    (tmp_path / "test_app.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")
+
+    cfg = LCSConfig.resolve(root_override=str(tmp_path / ".lcs"))
+    with LCSContext(config=cfg, auto_migrate=True) as ctx:
+        ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+        plan_res = ctx.call_me.plan_call_me("Build Python CLI and verify tests", workspace_root=str(tmp_path))
+        run_id = plan_res.get("run_id") or plan_res.get("request_id")
+        assert run_id
+
+        # Missing output -> UNFULFILLED
+        miss = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["missing.py"], workspace_root=str(tmp_path))
+        assert miss["objective_fulfilled"] is False
+        assert miss["fulfillment_status"] == "UNFULFILLED"
+
+        # Valid -> FULFILLED (create all plan-required deliverables)
+        plan_files = list((plan_res.get("verification_criteria") or {}).get("expected_files") or [])
+        for pf in plan_files:
+            p = tmp_path / pf
+            if not p.exists():
+                p.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\nif __name__ == '__main__':\n    unittest.main()\n" if "test" in pf else "print('ok')\n")
+        all_files = sorted(set(plan_files + ["python_cli.py", "test_app.py"]))
+        ok = ctx.call_me.verify_deliverables(
+            run_id=run_id,
+            expected_files=all_files,
+            verification_commands=[f"{sys.executable} -m unittest -v test_app.py"],
+            workspace_root=str(tmp_path),
+        )
+        assert ok["objective_fulfilled"] is True
+        assert ok["fulfillment_status"] == "FULFILLED"
+
+        # Separate context reads the same persisted receipt
+        with LCSContext(config=cfg, auto_migrate=True) as ctx2:
+            persisted = ctx2.call_me.get_verification_receipt(run_id, workspace_root=str(tmp_path))
+            assert persisted is not None
+            assert persisted["cas_receipt_digest"] == ok["cas_receipt_digest"]
+            assert persisted["objective_fulfilled"] is True
+            assert persisted["is_stale"] is False
+
+        # Mutate artifact on disk -> persisted receipt inspection detects drift and marks stale/UNFULFILLED
+        (tmp_path / "python_cli.py").write_text("print('tampered')\n")
+        stale_rec = ctx.call_me.get_verification_receipt(run_id, workspace_root=str(tmp_path))
+        assert stale_rec is not None
+        assert stale_rec["is_stale"] is True
+        assert stale_rec["historical_verified"] is True
+        assert stale_rec["currently_valid"] is False
+        assert "python_cli.py" in stale_rec["drifted_files"]
+        assert stale_rec["objective_fulfilled"] is False
+        assert stale_rec["fulfillment_status"] == "UNFULFILLED"
+
 
