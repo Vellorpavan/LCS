@@ -1250,8 +1250,15 @@ class LCSCoreBridge:
                 if any(t in ("-c", "-e", "--eval", "--version", "-v", "--help", "-h", "--collect-only") for t in lower_tokens):
                     return {"status": "RECONCILIATION_REJECTED", "error": f"Trivial or inline verification command '{c}' is not an acceptable functional test."}
                 for tok in tokens[1:]:
-                    if ".." in tok or (os.path.isabs(tok) and os.path.commonpath([actual_ws, os.path.abspath(tok)]) != actual_ws):
+                    if ".." in tok:
                         return {"status": "RECONCILIATION_REJECTED", "error": f"Verification command argument '{tok}' escapes authorized workspace."}
+                    if os.path.isabs(tok) or tok.startswith(("/", "\\")):
+                        try:
+                            confined = os.path.commonpath([actual_ws, os.path.abspath(tok)]) == actual_ws
+                        except ValueError:
+                            confined = False
+                        if not confined:
+                            return {"status": "RECONCILIATION_REJECTED", "error": f"Verification command argument '{tok}' escapes authorized workspace."}
             if require_browser:
                 if not any(any(bt in c.lower() for bt in ("browser", "e2e", "playwright", "selenium", "cypress")) for c in cleaned_cmds):
                     return {"status": "RECONCILIATION_REJECTED", "error": "Cannot remove mandatory browser verification command when require_browser_tests=True."}
