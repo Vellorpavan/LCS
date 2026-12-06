@@ -243,10 +243,12 @@ class CallMeInterface:
 
             mandatory_plan_cmds = []
             require_tests_pass = False
+            require_browser_tests = False
             v_crit = plan_obj.get("verification_criteria", {})
             if isinstance(v_crit, dict):
                 mandatory_plan_cmds = list(v_crit.get("verification_commands", v_crit.get("commands", [])))
                 require_tests_pass = bool(v_crit.get("require_tests_pass", False))
+                require_browser_tests = bool(v_crit.get("require_browser_tests", False))
             elif isinstance(v_crit, list):
                 mandatory_plan_cmds = list(v_crit)
 
@@ -270,6 +272,7 @@ class CallMeInterface:
                     expected_files = unpacked_explicit
         else:
             require_tests_pass = False
+            require_browser_tests = False
 
         # Determine governance authorization from trusted policy decisions and run authenticity
         governance_authorized = False
@@ -320,6 +323,24 @@ class CallMeInterface:
                 details="Project plan requires passing tests (require_tests_pass=True) but no verification commands were provided or executed."
             )
 
+        if require_browser_tests:
+            browser_passed = any(
+                cr.get("passed") and any(
+                    bt in (cr.get("cmd") or "").lower()
+                    for bt in ("browser", "e2e", "playwright", "selenium", "cypress")
+                )
+                for cr in (res.metadata.get("command_results") or [])
+            )
+            if not browser_passed:
+                res.is_verified = False
+                res.state = VerificationState.FAILED
+                res.add_evidence(
+                    EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                    "Required browser acceptance execution check",
+                    False,
+                    details="Objective requires browser acceptance testing (require_browser_tests=True), but no browser verification command executed and passed."
+                )
+
         # Check ProjectContractManager for any stale (NEEDS_UPDATE) components
         contract_file = os.path.join(actual_ws, ".lcs", "project_contract.json")
         if os.path.isfile(contract_file):
@@ -337,6 +358,36 @@ class CallMeInterface:
                         False,
                         details=f"Stale components require adaptation before verification can pass: {stale_names}"
                     )
+                if planned_run:
+                    p_obj = planned_run.get("plan") or {}
+                    exec_hist = p_obj.get("step_execution_history") or {}
+                    exec_recs = p_obj.get("step_execution_records") or {}
+                    recorded_inv_ids = {
+                        rec.get("invocation_id")
+                        for hist in exec_hist.values()
+                        for rec in (hist if isinstance(hist, list) else [])
+                        if isinstance(rec, dict) and rec.get("invocation_id")
+                    } | {
+                        rec.get("invocation_id")
+                        for rec in exec_recs.values()
+                        if isinstance(rec, dict) and rec.get("invocation_id")
+                    }
+                    if recorded_inv_ids:
+                        unmatched_adaptations = [
+                            comp.get("name")
+                            for comp in (c_mgr.contract.get("components") or {}).values()
+                            if comp.get("last_adaptation_invocation_id")
+                            and comp.get("last_adaptation_invocation_id") not in recorded_inv_ids
+                        ]
+                        if unmatched_adaptations:
+                            res.is_verified = False
+                            res.state = VerificationState.FAILED
+                            res.add_evidence(
+                                EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                                "Contract adaptation invocation identity check",
+                                False,
+                                details=f"Adapted components reference unrecorded invocation IDs: {unmatched_adaptations}",
+                            )
             except Exception:
                 pass
 
@@ -454,4 +505,52 @@ class CallMeInterface:
                 workspace_root=workspace_root,
             )
         return None
+
+    def reconcile_plan(
+        self,
+        run_id: str,
+        workspace_root: Optional[str] = None,
+        revised_deliverables: Optional[List[str]] = None,
+        revised_verification_commands: Optional[List[str]] = None,
+        justification: str = "",
+        shared_interfaces: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Controlled plan reconciliation delegating to CoreBridge.reconcile_plan."""
+        return self.bridge.reconcile_plan(
+            run_id=run_id,
+            workspace_root=workspace_root,
+            revised_deliverables=revised_deliverables,
+            revised_verification_commands=revised_verification_commands,
+            justification=justification,
+            shared_interfaces=shared_interfaces,
+        )
+
+    def record_step_execution(
+        self,
+        run_id: str,
+        step_id: str,
+        actual_role: str,
+        invocation_id: str,
+        actual_agent_id: Optional[str] = None,
+        substitution_reason: Optional[str] = None,
+        instructions_supplied: bool = False,
+        instructions_applied: bool = False,
+        attempt_phase: str = "initial",
+        outcome: str = "SUCCEEDED",
+        workspace_root: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Records specialist execution evidence linked to an authoritative DAG step."""
+        return self.bridge.record_step_execution(
+            run_id=run_id,
+            step_id=step_id,
+            actual_role=actual_role,
+            invocation_id=invocation_id,
+            actual_agent_id=actual_agent_id,
+            substitution_reason=substitution_reason,
+            instructions_supplied=instructions_supplied,
+            instructions_applied=instructions_applied,
+            attempt_phase=attempt_phase,
+            outcome=outcome,
+            workspace_root=workspace_root,
+        )
 

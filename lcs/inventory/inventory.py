@@ -15,9 +15,11 @@ Core Responsibilities:
 import os
 import re
 import json
+import time
 import logging
 import hashlib
 import datetime
+import contextlib
 from typing import Dict, Any, List, Optional, Set, Tuple
 
 try:
@@ -97,6 +99,8 @@ class UnifiedCapabilityInventory:
         self._inventory: Dict[str, UnifiedResourceRecord] = {}
         self._conflicts: List[ConflictRecord] = []
         self._stat_fingerprints: Dict[str, Tuple[int, int]] = {}
+        self._db_content_digests: Dict[str, str] = {}
+        self._batch_mode: bool = False
         self._initialized = False
 
     @property
@@ -111,50 +115,133 @@ class UnifiedCapabilityInventory:
         self._inventory.clear()
         self._conflicts.clear()
         self._stat_fingerprints.clear()
+        self._db_content_digests.clear()
 
         # 1. Ingest existing records from SQLite catalog
         self._load_from_sqlite_catalog()
 
-        # 1b. Ingest packaged starter skills if available
-        starter_dir = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "starter_skills"))
-        if os.path.isdir(starter_dir):
-            starter_root = CapabilityRoot(
-                root_path=starter_dir,
-                precedence_tier="SYSTEM",
-                origin="system",
-                is_writable=False
-            )
-            self._scan_capability_root(starter_root, "system")
+        # 1a. Fast cross-process snapshot reuse when fresh and workspace/root mtimes match
+        if adapters and self._try_reuse_cross_process_snapshot(adapters):
+            self._initialized = True
+            return self.get_inventory_summary()
 
-        # 2. Ingest from Host Adapters if provided
-        if adapters:
-            for adapter in adapters:
-                try:
-                    self._discover_from_adapter(adapter)
-                except Exception as e:
-                    logger.warning(f"Error discovering from adapter {getattr(adapter, 'adapter_id', 'unknown')}: {e}")
-
-        # 2b. Ingest custom capability directories from environment variables
-        env_paths = os.environ.get("LCS_CAPABILITY_PATHS", "")
-        if not env_paths:
-            env_paths = os.environ.get("LCS_SKILL_PATHS", "")
-        if env_paths:
-            for p in env_paths.split(os.pathsep):
-                p = p.strip()
-                if p and os.path.isdir(p):
-                    custom_root = CapabilityRoot(
-                        root_path=os.path.realpath(p),
-                        precedence_tier="WORKSPACE",
-                        origin="custom",
-                        is_writable=os.access(p, os.W_OK)
+        self._batch_mode = True
+        try:
+            with self.conn:
+                # 1b. Ingest packaged starter skills if available
+                starter_dir = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "starter_skills"))
+                if os.path.isdir(starter_dir):
+                    starter_root = CapabilityRoot(
+                        root_path=starter_dir,
+                        precedence_tier="SYSTEM",
+                        origin="system",
+                        is_writable=False
                     )
-                    self._scan_capability_root(custom_root, "custom")
+                    self._scan_capability_root(starter_root, "system")
+
+                # 2. Ingest from Host Adapters if provided
+                if adapters:
+                    for adapter in adapters:
+                        try:
+                            self._discover_from_adapter(adapter)
+                        except Exception as e:
+                            logger.warning(f"Error discovering from adapter {getattr(adapter, 'adapter_id', 'unknown')}: {e}")
+
+                # 2b. Ingest custom capability directories from environment variables
+                env_paths = os.environ.get("LCS_CAPABILITY_PATHS", "")
+                if not env_paths:
+                    env_paths = os.environ.get("LCS_SKILL_PATHS", "")
+                if env_paths:
+                    for p in env_paths.split(os.pathsep):
+                        p = p.strip()
+                        if p and os.path.isdir(p):
+                            custom_root = CapabilityRoot(
+                                root_path=os.path.realpath(p),
+                                precedence_tier="WORKSPACE",
+                                origin="custom",
+                                is_writable=os.access(p, os.W_OK)
+                            )
+                            self._scan_capability_root(custom_root, "custom")
+        finally:
+            self._batch_mode = False
 
         # 3. Perform live reachability probes and dependency completeness checks
         self._evaluate_operational_states()
 
         self._initialized = True
+        if adapters:
+            self._save_cross_process_snapshot(adapters)
         return self.get_inventory_summary()
+
+    def _collect_root_mtimes(self, adapters: List[Any]) -> Dict[str, Any]:
+        """Collects lightweight root directory mtimes and workspace file mtimes for cross-process snapshot validation."""
+        roots: Dict[str, int] = {}
+        for adapter in adapters:
+            try:
+                for cr in adapter.discover_capability_roots():
+                    rp = os.path.realpath(cr.root_path)
+                    if os.path.isdir(rp):
+                        roots[rp] = os.stat(rp).st_mtime_ns
+            except Exception:
+                continue
+        ws_skills = os.path.realpath(os.path.join(self.workspace_root, ".agents", "skills"))
+        if os.path.isdir(ws_skills):
+            roots[ws_skills] = os.stat(ws_skills).st_mtime_ns
+            try:
+                with os.scandir(ws_skills) as it:
+                    for entry in it:
+                        if entry.is_dir():
+                            roots[entry.path] = entry.stat().st_mtime_ns
+                            smd = os.path.join(entry.path, "SKILL.md")
+                            if os.path.isfile(smd):
+                                roots[smd] = os.stat(smd).st_mtime_ns
+            except Exception:
+                pass
+        env_paths = os.environ.get("LCS_CAPABILITY_PATHS") or os.environ.get("LCS_SKILL_PATHS") or ""
+        return {"roots": roots, "env_paths": env_paths}
+
+    def _try_reuse_cross_process_snapshot(self, adapters: List[Any], ttl_seconds: float = 120.0) -> bool:
+        """Returns True if SQLite catalog already holds a fresh, stat-validated snapshot for this workspace."""
+        if not self._inventory or os.environ.get("LCS_FORCE_DISCOVERY") == "1":
+            return False
+        try:
+            row = self.conn.execute(
+                "SELECT root_mtimes_json, refreshed_at, capability_count FROM lcs_discovery_snapshot_meta WHERE workspace_root = ?;",
+                (self.workspace_root,),
+            ).fetchone()
+            if not row:
+                return False
+            meta_json, refreshed_at, cap_count = row
+            if (time.time() - float(refreshed_at)) > ttl_seconds:
+                return False
+            if int(cap_count) <= 0 or len(self._inventory) < int(int(cap_count) * 0.85):
+                return False
+            saved = json.loads(meta_json)
+            current = self._collect_root_mtimes(adapters)
+            return saved == current
+        except Exception:
+            return False
+
+    def _save_cross_process_snapshot(self, adapters: List[Any]) -> None:
+        """Persists lightweight root mtimes in SQLite for fast cross-process reuse."""
+        try:
+            meta = self._collect_root_mtimes(adapters)
+            with self.conn:
+                self.conn.execute("""
+                    CREATE TABLE IF NOT EXISTS lcs_discovery_snapshot_meta (
+                        workspace_root TEXT PRIMARY KEY,
+                        root_mtimes_json TEXT NOT NULL,
+                        refreshed_at REAL NOT NULL,
+                        capability_count INTEGER NOT NULL
+                    );
+                """)
+                self.conn.execute("""
+                    INSERT OR REPLACE INTO lcs_discovery_snapshot_meta
+                    (workspace_root, root_mtimes_json, refreshed_at, capability_count)
+                    VALUES (?, ?, ?, ?);
+                """, (self.workspace_root, json.dumps(meta, sort_keys=True), time.time(), len(self._inventory)))
+        except Exception:
+            pass
 
     def refresh_discovery(
         self,
@@ -173,6 +260,10 @@ class UnifiedCapabilityInventory:
         """
         if not self._initialized:
             return self.initialize_environment(adapters=adapters)
+        if adapters and not custom_roots and not getattr(self, "_snapshot_checked_this_process", False):
+            self._snapshot_checked_this_process = True
+            if self._try_reuse_cross_process_snapshot(adapters):
+                return self.get_inventory_summary()
 
         # 1. Evict deleted capabilities from memory and database
         to_evict = []
@@ -289,6 +380,8 @@ class UnifiedCapabilityInventory:
 
         # 5. Evaluate operational states
         self._evaluate_operational_states()
+        if adapters and not custom_roots:
+            self._save_cross_process_snapshot(adapters)
         return self.get_inventory_summary()
 
     def get_by_urn(self, urn: str) -> Optional[UnifiedResourceRecord]:
@@ -500,6 +593,8 @@ class UnifiedCapabilityInventory:
                         raw_text = raw_bytes.decode("utf-8", errors="replace")
                         st = os.stat(res_path)
                         self._stat_fingerprints[os.path.realpath(res_path)] = (st.st_mtime_ns, st.st_size)
+                        if raw_digest:
+                            self._db_content_digests[urn] = raw_digest
                     except Exception:
                         pass
                 elif res_path and os.path.exists(res_path):
@@ -893,10 +988,14 @@ class UnifiedCapabilityInventory:
         """Ensures the capability is registered in SQLite entity_urn_registry, capabilities, artifact_discovery_records, capability_declarations, and interface_declarations."""
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         try:
-            with self.conn:
-                raw_bytes = record.raw_content.encode("utf-8")
-                calc_sha = hashlib.sha256(raw_bytes).hexdigest()
-                raw_digest = record.raw_content_digest if (record.raw_content_digest and len(record.raw_content_digest) == 64) else calc_sha
+            raw_bytes = record.raw_content.encode("utf-8")
+            calc_sha = hashlib.sha256(raw_bytes).hexdigest()
+            raw_digest = record.raw_content_digest if (record.raw_content_digest and len(record.raw_content_digest) == 64) else calc_sha
+            if self._db_content_digests.get(record.urn) == raw_digest:
+                if not (self.cas_engine and not self.cas_engine.blob_exists(raw_digest)):
+                    return
+            ctx_mgr = contextlib.nullcontext() if self._batch_mode else self.conn
+            with ctx_mgr:
                 raw_len = len(raw_bytes)
 
                 # Store raw content in CAS and content_chunk_blobs if CAS is available

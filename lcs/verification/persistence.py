@@ -412,4 +412,24 @@ class VerificationAuditStore:
             except Exception:
                 pass
 
+        try:
+            planned_cur = cls.get_planned_run(conn, r_id)
+            if planned_cur:
+                p_ver = (planned_cur.get("plan") or {}).get("verification_criteria") or {}
+                cur_files = {str(x) for x in (p_ver.get("expected_files") or [])}
+                rec_files = {str(x) for x in (res_dict.get("expected_files") or [])}
+                cur_cmds = {str(x) for x in (p_ver.get("verification_commands") or [])}
+                rec_cmds = {str(x) for x in (res_dict.get("verification_commands") or [])}
+                if not cur_files.issubset(rec_files) or not cur_cmds.issubset(rec_cmds):
+                    res_dict["is_stale"] = True
+                    res_dict["currently_valid"] = False
+                    res_dict["objective_fulfilled"] = False
+                    res_dict["fulfillment_status"] = "UNFULFILLED"
+                    res_dict["stale_reason"] = (
+                        "Verification receipt belongs to an obsolete plan revision; "
+                        "re-verification against current authoritative plan required."
+                    )
+        except Exception:
+            pass
+
         return res_dict

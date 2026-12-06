@@ -146,12 +146,24 @@ class SemanticReasoner:
 
         clauses: List[str] = []
         for chunk in primary_chunks:
-            # 2. Split on comma / ", and " lists
-            comma_parts = [
+            # 2. Split on comma / ", and " lists, but preserve coordinate-adjective fragments
+            raw_comma_parts = [
                 p.strip()
                 for p in re.split(r",\s*(?:and\s+)?|\s+and\s+(?=[a-z0-9])", chunk, flags=re.IGNORECASE)
                 if len(p.strip()) > 2
             ]
+            comma_parts: List[str] = []
+            pending_prefix = ""
+            _modifier_end_re = re.compile(r"\b(?:designed|styled|built|written|crafted|structured|formatted|responsive|clean|modern|fast|secure|clear|professional|professionally|visually|technically)$", re.IGNORECASE)
+            for idx_cp, cp in enumerate(raw_comma_parts):
+                combined = f"{pending_prefix}, {cp}".strip(", ") if pending_prefix else cp
+                if idx_cp < len(raw_comma_parts) - 1 and _modifier_end_re.search(combined):
+                    pending_prefix = combined
+                    continue
+                pending_prefix = ""
+                comma_parts.append(combined)
+            if pending_prefix:
+                comma_parts.append(pending_prefix)
             for part in comma_parts:
                 # 3. Split "Build X with Y" when Y is a distinct functional component
                 with_parts = [
@@ -374,15 +386,34 @@ class SemanticReasoner:
         if best_req_score < HybridSemanticRetriever.MIN_ABSTAIN_THRESHOLD:
             return False, f"Score {best_req_score:.1f} below relevance threshold ({HybridSemanticRetriever.MIN_ABSTAIN_THRESHOLD})"
 
-        elig = cls.assess_semantic_eligibility(
-            name=r_name,
-            description=r_desc,
-            instructions=getattr(record, "raw_content", "") or "",
-            requirement_text=requirements[0].text if requirements else objective,
-            objective=objective,
-        )
-        if not elig.eligible:
-            return False, elig.contradiction_reason or "Failed semantic eligibility check"
+        # Check semantic eligibility against best matching requirement, any covered requirement, or objective
+        candidate_req_texts: List[str] = []
+        best_req_obj = next((r for r in requirements if r.id == best_req_id), None)
+        if best_req_obj:
+            candidate_req_texts.append(best_req_obj.text)
+        for req in requirements:
+            if req.text not in candidate_req_texts:
+                candidate_req_texts.append(req.text)
+        if not candidate_req_texts:
+            candidate_req_texts.append(objective)
+
+        last_elig_reason = "Failed semantic eligibility check"
+        elig_passed = False
+        for req_txt in candidate_req_texts:
+            elig = cls.assess_semantic_eligibility(
+                name=r_name,
+                description=r_desc,
+                instructions=getattr(record, "raw_content", "") or "",
+                requirement_text=req_txt,
+                objective=objective,
+            )
+            if elig.eligible:
+                elig_passed = True
+                break
+            if elig.contradiction_reason:
+                last_elig_reason = elig.contradiction_reason
+        if not elig_passed:
+            return False, last_elig_reason
 
         return True, f"Defensible match for {best_req_id} (score={best_req_score:.1f})"
 
@@ -403,11 +434,20 @@ class SemanticReasoner:
         query = " ".join(p for p in query_parts if p)
 
         matches = HybridSemanticRetriever.search(agent_records, query, limit=5)
+        q_kws = _extract_keywords(query)
+        q_words = set(re.split(r"[^a-z0-9_+#.-]+", query.lower()))
         for m in matches:
             m_name = m.name.lower()
             if "host agent" in m_name or "lcs skill agent" in m_name or "mcp server host" in m_name or m_name.startswith("lcs-"):
                 continue
             if active_host and "antigravity" in active_host and m.urn.startswith("urn:lcs:agent:opencode"):
+                continue
+            sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, set(q_kws), set())
+            if sc < 28.0:
+                continue
+            m_words = set(re.split(r"[^a-z0-9_+#.-]+", f"{m_name} {getattr(m, 'description', '')}".lower()))
+            unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in q_words]
+            if unmatched_markers:
                 continue
             return m
         return None
@@ -433,6 +473,12 @@ class SemanticReasoner:
         "horror", "paper", "academic", "citation", "arxiv", "manuscript",
         "clinical", "patient", "hipaa", "emr", "ehr", "fhir", "dicom",
         "ios", "swiftui", "android", "kotlin", "flutter", "terraform", "kubernetes",
+        "vercel", "supabase", "netlify", "firebase", "scraper", "scraping", "crawler",
+        "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
+    }
+    _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
+        "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
+        "blender", "godot", "unreal", "unity", "swiftui", "kubernetes",
     }
 
     @classmethod
@@ -495,13 +541,28 @@ class SemanticReasoner:
         purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", (c_name + " " + purpose_text)))
         cand_domain_markers = purpose_words & cls._CONTRADICTORY_DOMAIN_MARKERS
         unmatched_domain_markers = [dm for dm in cand_domain_markers if dm not in full_obj_words]
-        if unmatched_domain_markers and not matched_anchors:
+        cand_platform_markers = purpose_words & cls._PLATFORM_SPECIALIZATION_MARKERS
+        platform_mismatch = bool(cand_platform_markers) and not bool(cand_platform_markers & full_obj_words)
+        if platform_mismatch or (unmatched_domain_markers and not matched_anchors):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
                 purpose_alignment="contradictory_domain",
                 deliverable_role="none",
                 contradiction_reason=f"Contradictory domain markers {sorted(unmatched_domain_markers)[:3]} absent from objective",
+                relevance_score=0.0,
+            )
+
+        if (
+            ("request permission" in purpose_text or "commands fail due to restrictions" in purpose_text)
+            and not any(w in full_obj_words for w in ("permission", "permissions", "restriction", "restrictions", "auth"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="purpose_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Capability concerns CLI permission escalation rather than objective deliverable.",
                 relevance_score=0.0,
             )
 
@@ -641,7 +702,10 @@ class SemanticReasoner:
         by_name = {r.name.lower(): r for r in all_records}
         agent_records = [r for r in all_records if getattr(r, "resource_type", None) == ResourceType.AGENT]
 
-        for item in host_decision.get("selected_capabilities", []):
+        raw_selected = host_decision.get("selected_capabilities")
+        if raw_selected is None:
+            raw_selected = host_decision.get("selected_skills", [])
+        for item in raw_selected:
             raw_urn = item.get("urn", "")
             rec = by_urn.get(raw_urn) or by_name.get(raw_urn.lower())
             if not rec:
@@ -686,9 +750,15 @@ class SemanticReasoner:
             cov_reqs = [r for r in requirements if r.id in cov_ids]
             delivs, cmds = cls._derive_deliverables_and_commands(rec.name, rec.description or "", cov_reqs)
             if item.get("expected_deliverables"):
-                for d in item["expected_deliverables"]:
-                    if d not in delivs and ".." not in d and ":" not in d:
-                        delivs.append(d)
+                delivs = [
+                    d for d in item["expected_deliverables"]
+                    if isinstance(d, str) and d.strip() and ".." not in d and ":" not in d
+                ] or delivs
+            if item.get("verification_commands"):
+                cmds = [
+                    c for c in item["verification_commands"]
+                    if isinstance(c, str) and c.strip()
+                ] or cmds
 
             selections.append(
                 CapabilitySelection(

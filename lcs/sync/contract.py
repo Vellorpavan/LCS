@@ -86,9 +86,18 @@ class ProjectContractManager:
         interface_name: str,
         provider_component: str,
         consumer_components: List[str],
-        schema_spec: Dict[str, Any]
+        schema_spec: Dict[str, Any],
+        validate_components: bool = False,
     ) -> Dict[str, Any]:
         """Declares an explicit interface contract between provider and consumer components."""
+        if validate_components:
+            known = set(self.contract.get("components", {}).keys())
+            if provider_component not in known:
+                raise ValueError(f"Unresolved interface provider component '{provider_component}' not in authoritative DAG.")
+            missing_consumers = [c for c in consumer_components if c not in known]
+            if missing_consumers:
+                raise ValueError(f"Unresolved interface consumer components {missing_consumers} not in authoritative DAG.")
+
         schema_bytes = json.dumps(schema_spec, sort_keys=True).encode("utf-8")
         schema_hash = hashlib.sha256(schema_bytes).hexdigest()
 
@@ -103,6 +112,59 @@ class ProjectContractManager:
         self.contract["interfaces"][interface_name] = iface
         self._save()
         return iface
+
+    def reconcile_authoritative_components(
+        self,
+        authoritative_components: List[Dict[str, Any]],
+        run_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Aligns the project contract to the current authoritative DAG components,
+        archiving superseded preliminary components/interfaces in audit_trail.
+        """
+        new_names = {c["name"] for c in authoritative_components if isinstance(c, dict) and c.get("name")}
+        old_comps = dict(self.contract.get("components") or {})
+        old_ifaces = dict(self.contract.get("interfaces") or {})
+
+        removed_comps = sorted(set(old_comps.keys()) - new_names)
+        removed_ifaces: List[str] = []
+        kept_ifaces: Dict[str, Any] = {}
+        for iname, iface in old_ifaces.items():
+            prov = iface.get("provider")
+            cons = list(iface.get("consumers") or [])
+            if prov in new_names and all(c in new_names for c in cons):
+                kept_ifaces[iname] = iface
+            else:
+                removed_ifaces.append(iname)
+
+        if removed_comps or removed_ifaces:
+            self.contract.setdefault("audit_trail", []).append({
+                "event": "AUTHORITATIVE_PLAN_SUPERSEDED",
+                "run_id": run_id,
+                "removed_components": removed_comps,
+                "removed_interfaces": removed_ifaces,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            })
+
+        self.contract["components"] = {}
+        self.contract["interfaces"] = kept_ifaces
+        if run_id:
+            self.contract["authoritative_run_id"] = run_id
+
+        for c in authoritative_components:
+            if not isinstance(c, dict) or not c.get("name"):
+                continue
+            self.contract["components"][c["name"]] = {
+                "name": c["name"],
+                "owner_role": c.get("owner_role", "specialist"),
+                "files": list(c.get("files") or []),
+                "dependencies": list(c.get("dependencies") or []),
+                "status": "ACTIVE",
+                "registered_version": self.version,
+                "last_updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+        self._save()
+        return {"removed_components": removed_comps, "removed_interfaces": removed_ifaces}
 
     def update_interface(
         self,
@@ -238,6 +300,11 @@ class ProjectContractManager:
             "written_at_version": self.version
         }
 
+    _PLACEHOLDER_INVOCATIONS = frozenset({
+        "placeholder", "todo", "tbd", "none", "null", "fake", "dummy",
+        "test-id", "n/a", "na", "unknown", "sample", "example",
+    })
+
     def mark_component_adapted(
         self,
         component_name: str,
@@ -245,15 +312,25 @@ class ProjectContractManager:
         invocation_id: Optional[str] = None,
         adaptation_evidence: Optional[Dict[str, Any]] = None,
         require_evidence: bool = False,
+        valid_invocation_ids: Optional[Set[str]] = None,
     ) -> None:
         """Marks an invalidated component as updated and active after adaptation."""
         if component_name in self.contract["components"]:
             comp = self.contract["components"][component_name]
             if require_evidence and comp.get("status") == "NEEDS_UPDATE":
-                if not invocation_id or not adaptation_evidence:
+                clean_inv = (invocation_id or "").strip()
+                if not clean_inv or not adaptation_evidence:
                     raise ValueError(
                         f"Cannot mark stale component '{component_name}' ACTIVE without "
                         "invocation_id and adaptation_evidence."
+                    )
+                if len(clean_inv) < 4 or clean_inv.lower() in self._PLACEHOLDER_INVOCATIONS:
+                    raise ValueError(
+                        f"Rejected placeholder or invalid invocation_id '{clean_inv}' for component '{component_name}'."
+                    )
+                if valid_invocation_ids is not None and clean_inv not in valid_invocation_ids:
+                    raise ValueError(
+                        f"Invocation ID '{clean_inv}' does not match any recorded specialist invocation for '{component_name}'."
                     )
             comp["status"] = "ACTIVE"
             comp["stale_reason"] = None
