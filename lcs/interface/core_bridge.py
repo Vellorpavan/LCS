@@ -697,10 +697,11 @@ class LCSCoreBridge:
         if hasattr(self.ctx, "inventory") and self.ctx.inventory:
             import time as _time
             force_refresh = bool((initial_inputs or {}).get("force_refresh", False))
-            last_ts = getattr(self.ctx.inventory, "_last_refresh_ts", 0.0)
+            last_ts = getattr(self.ctx.inventory, "_last_refresh_ts", None)
             adapters = self.ctx.adapter_registry.list_all() if hasattr(self.ctx, "adapter_registry") else None
             has_snapshot = (
                 self.ctx.inventory.total_count > 0
+                and last_ts is not None
                 and (_time.monotonic() - last_ts) < 300.0
                 and (not adapters or self.ctx.inventory._try_reuse_cross_process_snapshot(adapters))
             )

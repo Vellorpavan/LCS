@@ -4,8 +4,10 @@ intelligence, contract synchronization, and reconciliation corrections.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -89,7 +91,26 @@ def _build_ctx(tmpdir: str) -> LCSContext:
     return ctx
 
 
+@contextlib.contextmanager
+def _open_ctx(tmpdir: str):
+    ctx = _build_ctx(tmpdir)
+    try:
+        yield ctx
+    finally:
+        ctx.close()
+
+
 class TestPostRC5OrchestrationCorrections(unittest.TestCase):
+    def _make_tempdir(self) -> str:
+        d = tempfile.mkdtemp(prefix='lcs_rc6_test_')
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def _build_managed_ctx(self, tmpdir: str) -> LCSContext:
+        ctx = _build_ctx(tmpdir)
+        self.addCleanup(ctx.close)
+        return ctx
+
     def test_coherent_requirement_decomposition_multiple_objectives(self) -> None:
         reasoner = SemanticReasoner()
 
@@ -177,60 +198,62 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
         self.assertEqual(matched.name, "frontend-ui-architect")
 
     def test_host_decision_integration_and_shared_interfaces(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(
                 tmpdir,
                 "markdown-parser",
                 "Parse markdown documents into HTML AST and validate CLI output with unit tests.",
             )
-            ctx = _build_ctx(tmpdir)
-            rec = next(r for r in ctx.inventory.list_all() if r.name == "markdown-parser")
-            host_decision = {
-                "selected_skills": [
-                    {
-                        "urn": rec.urn,
-                        "covers_requirements": ["req-item-1", "req-item-2"],
-                        "justification": "Matches markdown parser CLI and unit test requirements.",
-                        "expected_deliverables": ["cli.py", "parser.py", "test_cli.py"],
-                        "verification_commands": ["python3 -m unittest test_cli.py"],
-                    }
-                ],
-                "shared_interfaces": [
-                    {
-                        "name": "ParserAPI",
-                        "provider": "markdown-parser",
-                        "consumers": ["markdown-parser"],
-                        "schema": {"parse_markdown": {"input": "str", "output": "dict"}},
-                    }
-                ],
-            }
-            plan_res = ctx.call_me.plan_call_me(
-                "/call-me Build a markdown parser CLI with unit tests",
-                inputs={"acquisition_policy": "offline", "host_decision": host_decision},
-                workspace_root=tmpdir,
-            )
-            self.assertEqual(plan_res["status"], "PLAN_READY", f"Plan failed: {plan_res}")
-            self.assertEqual(
-                plan_res["verification_criteria"]["expected_files"],
-                ["cli.py", "parser.py", "test_cli.py"],
-            )
-            self.assertEqual(
-                plan_res["verification_criteria"]["verification_commands"],
-                ["python3 -m unittest test_cli.py"],
-            )
+            with _open_ctx(tmpdir) as ctx:
+                rec = next(r for r in ctx.inventory.list_all() if r.name == "markdown-parser")
+                host_decision = {
+                    "selected_skills": [
+                        {
+                            "urn": rec.urn,
+                            "covers_requirements": ["req-item-1", "req-item-2"],
+                            "justification": "Matches markdown parser CLI and unit test requirements.",
+                            "expected_deliverables": ["cli.py", "parser.py", "test_cli.py"],
+                            "verification_commands": ["python3 -m unittest test_cli.py"],
+                        }
+                    ],
+                    "shared_interfaces": [
+                        {
+                            "name": "ParserAPI",
+                            "provider": "markdown-parser",
+                            "consumers": ["markdown-parser"],
+                            "schema": {"parse_markdown": {"input": "str", "output": "dict"}},
+                        }
+                    ],
+                }
+                plan_res = ctx.call_me.plan_call_me(
+                    "/call-me Build a markdown parser CLI with unit tests",
+                    inputs={"acquisition_policy": "offline", "host_decision": host_decision},
+                    workspace_root=tmpdir,
+                )
+                self.assertEqual(plan_res["status"], "PLAN_READY", f"Plan failed: {plan_res}")
+                self.assertEqual(
+                    plan_res["verification_criteria"]["expected_files"],
+                    ["cli.py", "parser.py", "test_cli.py"],
+                )
+                self.assertEqual(
+                    plan_res["verification_criteria"]["verification_commands"],
+                    ["python3 -m unittest test_cli.py"],
+                )
 
-            mgr = ProjectContractManager(tmpdir)
-            self.assertIn("ParserAPI", mgr.contract["interfaces"])
-            self.assertEqual(mgr.contract["interfaces"]["ParserAPI"]["provider"], "step-1-markdown-parser")
+                mgr = ProjectContractManager(tmpdir)
+                self.assertIn("ParserAPI", mgr.contract["interfaces"])
+                self.assertEqual(mgr.contract["interfaces"]["ParserAPI"]["provider"], "step-1-markdown-parser")
 
     def test_reconcile_plan_legitimate_and_rejects_weakened_obligations(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(
                 tmpdir,
                 "inventory-analytics",
                 "Python CLI inventory analytics and unittest verification.",
             )
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             rec = next(r for r in ctx.inventory.list_all() if r.name == "inventory-analytics")
             planned = ctx.call_me.plan_call_me(
                 "/call-me Build an inventory analytics CLI with unit tests",
@@ -339,7 +362,8 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertTrue(ver["objective_fulfilled"])
 
     def test_bidirectional_contract_sync_and_stale_blocking(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             mgr = ProjectContractManager(tmpdir)
             mgr.register_component("backend", "backend-specialist", ["server.py"])
             mgr.register_component("frontend", "frontend-specialist", ["app.js"], dependencies=["backend"])
@@ -390,12 +414,13 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertEqual(mgr.get_stale_components(), [])
 
     def test_dynamic_inventory_refresh_new_modified_deleted(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "ephemeral-skill", "Initial v1 behavior")
             skill_dir = os.path.join(tmpdir, ".agents", "skills", "ephemeral-skill")
             skill_md = os.path.join(skill_dir, "SKILL.md")
 
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             adapters = ctx.adapter_registry.list_all()
             rec1 = next((r for r in ctx.inventory.list_all() if r.name == "ephemeral-skill"), None)
             self.assertIsNotNone(rec1)
@@ -434,13 +459,14 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
         self.assertLess(elapsed, 5.0)
 
     def test_reconcile_plan_integrity_and_obsolete_receipt_invalidation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(
                 tmpdir,
                 "inventory-analytics",
                 "Python CLI inventory analytics and unittest verification.",
             )
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             rec = next(r for r in ctx.inventory.list_all() if r.name == "inventory-analytics")
             orig_objective = "Build an inventory analytics CLI with unit tests"
             planned = ctx.call_me.plan_call_me(
@@ -541,11 +567,12 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertFalse(r1["is_stale"])
 
     def test_canonical_contract_identity_and_preliminary_isolation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "api-core", "Build Python REST API service.")
             _write_workspace_skill(tmpdir, "web-client", "Build HTML web client UI.")
             _write_workspace_skill(tmpdir, "extra-prelim", "Preliminary helper tool for REST API.")
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             by_name = {r.name: r for r in ctx.inventory.list_all()}
 
             # 1. Preliminary local plan registers components + AppIntegrationContract
@@ -606,9 +633,10 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertEqual(mut["affected_components"], core_iface["consumers"])
 
     def test_requirement_level_and_browser_verification_enforcement(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "web-app", "Build responsive web app with automated functional and browser tests.")
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             rec = next(r for r in ctx.inventory.list_all() if r.name == "web-app")
             planned = ctx.call_me.plan_call_me(
                 "/call-me Build a web app with automated functional and browser tests",
@@ -660,9 +688,10 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertTrue(v_ok["is_verified"], f"Expected verification pass: {v_ok}")
 
     def test_specialist_execution_and_substitution_tracking(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "notes-backend", "Build SQLite notes backend.")
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             rec = next(r for r in ctx.inventory.list_all() if r.name == "notes-backend")
             planned = ctx.call_me.plan_call_me(
                 "/call-me Build SQLite notes backend",
@@ -751,9 +780,10 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
         self.assertEqual(len(res_ok.selections), 1)
 
     def test_planning_snapshot_reuse_avoids_redundant_discovery(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "fast-cli", "Build a fast CLI tool.")
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             calls = {"count": 0}
             orig_refresh = ctx.inventory.refresh_discovery
 
@@ -767,9 +797,10 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertEqual(calls["count"], 1)
 
     def test_append_only_execution_history_and_placeholder_invocation_rejection(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "svc-core", "Build Python REST service core module with service endpoints.")
-            ctx = _build_ctx(tmpdir)
+            ctx = self._build_managed_ctx(tmpdir)
             rec = next(r for r in ctx.inventory.list_all() if r.name == "svc-core")
             planned = ctx.call_me.plan_call_me(
                 "/call-me Build a Python REST service core module",
@@ -846,16 +877,19 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             self.assertTrue(ver_ok["is_verified"], f"Expected verification pass: {ver_ok}")
 
     def test_cross_process_snapshot_reuse_and_mtime_invalidation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = self._make_tempdir()
+        if True:
             _write_workspace_skill(tmpdir, "alpha-skill", "Alpha v1 skill")
             cfg = LCSConfig.resolve(root_override=os.path.join(tmpdir, ".lcs"))
             ctx1 = LCSContext(cfg)
+            self.addCleanup(ctx1.close)
             ws_adapter1 = GenericPOSIXAdapter(workspace_root=tmpdir)
             ctx1.inventory.initialize_environment(adapters=[ws_adapter1])
             self.assertTrue(any(r.name == "alpha-skill" for r in ctx1.inventory.list_all()))
 
             # Separate context (simulating separate CLI process) reuses snapshot
             ctx2 = LCSContext(cfg)
+            self.addCleanup(ctx2.close)
             ws_adapter2 = GenericPOSIXAdapter(workspace_root=tmpdir)
             ctx2.inventory._load_from_sqlite_catalog()
             self.assertTrue(ctx2.inventory._try_reuse_cross_process_snapshot([ws_adapter2]))
