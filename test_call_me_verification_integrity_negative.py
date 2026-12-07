@@ -287,6 +287,17 @@ class TestCallMeVerificationIntegrityNegative(unittest.TestCase):
                 with open(p, "w") as f:
                     f.write("def ok(): return 200\n")
 
+        for s in plan_obj.get("steps", []):
+            self.ctx.call_me.record_step_execution(
+                run_id=run_id,
+                step_id=s["step_id"],
+                actual_role=s["role"],
+                invocation_id=f"conv-{s['step_id']}",
+                instructions_supplied=True,
+                instructions_applied=True,
+                workspace_root=self.workspace,
+            )
+
         # 1. First attempt: PASSES
         res1 = self.ctx.call_me.verify_deliverables(
             run_id=run_id,

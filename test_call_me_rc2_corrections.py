@@ -217,6 +217,16 @@ class TestCallMeRC2Corrections(unittest.TestCase):
             adaptation_evidence={"updated_files": [comps[1]], "contract_version": mgr.version},
             require_evidence=True,
         )
+        for s in plan.get("steps", []):
+            self.ctx.call_me.record_step_execution(
+                run_id=run_id,
+                step_id=s["step_id"],
+                actual_role=s["role"],
+                invocation_id="subagent-adapt-123",
+                instructions_supplied=True,
+                instructions_applied=True,
+                workspace_root=self.workspace,
+            )
         res_ok = self.ctx.call_me.verify_deliverables(run_id=run_id, workspace_root=self.workspace)
         self.assertTrue(res_ok["is_verified"])
         self.assertTrue(res_ok["functional_verified"])

@@ -1032,9 +1032,23 @@ def cmd_call_me_plan(ctx: LCSContext, args: argparse.Namespace) -> int:
         print("Error: Task description cannot be empty.", file=sys.stderr)
         return 1
 
+    inputs: Dict[str, Any] = {}
+    host_arg = getattr(args, "host", None)
+    if host_arg:
+        os.environ["LCS_ACTIVE_HOST"] = host_arg
+        inputs["active_host"] = host_arg
+    hd_path = getattr(args, "host_decision", None)
+    if hd_path:
+        try:
+            inputs["host_decision"] = json.loads(open(hd_path, "r", encoding="utf-8").read())
+        except Exception as exc:
+            print(f"Error: Failed to load host decision JSON '{hd_path}': {exc}", file=sys.stderr)
+            return 1
+
     plan = ctx.call_me.plan_call_me(
         f"/call-me {raw_instruction}",
         session_id=getattr(args, "session_id", None),
+        inputs=inputs or None,
         workspace_root=getattr(args, "workspace", None)
     )
 
@@ -1061,6 +1075,48 @@ def cmd_call_me_plan(ctx: LCSContext, args: argparse.Namespace) -> int:
         print(f"  [{s.get('step_id')}] Role: {s.get('role')} -> Cap: {s.get('capability_urn')}")
 
     return 0
+
+
+def cmd_call_me_reconcile(ctx: LCSContext, args: argparse.Namespace) -> int:
+    """Performs controlled plan-to-execution reconciliation for an existing run ID."""
+    res = ctx.call_me.reconcile_plan(
+        run_id=args.run_id,
+        workspace_root=getattr(args, "workspace", None) or os.getcwd(),
+        revised_deliverables=getattr(args, "files", None),
+        revised_verification_commands=getattr(args, "commands", None),
+        justification=getattr(args, "justification", "") or "",
+    )
+    if getattr(args, "raw_json", False):
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"Reconciliation status: {res.get('status')} (run_id={res.get('run_id')}, revision={res.get('revision')})")
+        if res.get("error"):
+            print(f"Error: {res.get('error')}", file=sys.stderr)
+    return 0 if res.get("status") == "RECONCILED" else 1
+
+
+def cmd_call_me_record_step(ctx: LCSContext, args: argparse.Namespace) -> int:
+    """Records specialist execution evidence linked to an authoritative DAG step."""
+    res = ctx.call_me.record_step_execution(
+        run_id=args.run_id,
+        step_id=args.step_id,
+        actual_role=args.role,
+        invocation_id=args.invocation_id,
+        actual_agent_id=getattr(args, "agent_id", None),
+        substitution_reason=getattr(args, "substitution_reason", None),
+        instructions_supplied=bool(getattr(args, "instructions_supplied", False)),
+        instructions_applied=bool(getattr(args, "instructions_applied", False)),
+        attempt_phase=getattr(args, "phase", "initial") or "initial",
+        outcome=getattr(args, "outcome", "SUCCEEDED") or "SUCCEEDED",
+        workspace_root=getattr(args, "workspace", None) or os.getcwd(),
+    )
+    if getattr(args, "raw_json", False):
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"Execution record status: {res.get('status')} (run_id={res.get('run_id')}, attempt={res.get('attempt_index')})")
+        if res.get("error"):
+            print(f"Error: {res.get('error')}", file=sys.stderr)
+    return 0 if res.get("status") == "EXECUTION_RECORDED" else 1
 
 
 def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
@@ -1102,7 +1158,8 @@ def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
         run_id=run_id,
         expected_files=expected_files,
         verification_commands=verification_cmds,
-        workspace_root=workspace
+        workspace_root=workspace,
+        verification_only=bool(getattr(args, "verification_only", False)),
     )
 
     if getattr(args, "raw_json", False):
@@ -1666,8 +1723,19 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_plan.add_argument("task", help="Natural language task description")
     sub_plan.add_argument("--session-id", help="Optional persistent session identifier")
     sub_plan.add_argument("--workspace", help="Target workspace root directory")
+    sub_plan.add_argument("--host", choices=["antigravity", "claude_code", "opencode", "codex", "generic"], help="Explicit calling host environment")
+    sub_plan.add_argument("--host-decision", help="Path to structured host reasoning JSON decision")
     sub_plan.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_plan.set_defaults(func=cmd_call_me_plan)
+
+    sub_reconcile = subparsers.add_parser("call-me-reconcile", help="Controlled plan reconciliation for deliverables and verification commands")
+    sub_reconcile.add_argument("run_id", help="Execution run identifier")
+    sub_reconcile.add_argument("--workspace", help="Target workspace root directory")
+    sub_reconcile.add_argument("--files", nargs="*", help="Revised expected physical deliverable files")
+    sub_reconcile.add_argument("--commands", nargs="*", help="Revised verification commands")
+    sub_reconcile.add_argument("--justification", required=True, help="Justification for plan reconciliation")
+    sub_reconcile.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
+    sub_reconcile.set_defaults(func=cmd_call_me_reconcile)
 
     if is_call_me:
         # On call-me CLI, 'plan' is the primary planning syntax
@@ -1675,6 +1743,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
         sub_plan_alias.add_argument("task", help="Natural language task description")
         sub_plan_alias.add_argument("--session-id", help="Optional persistent session identifier")
         sub_plan_alias.add_argument("--workspace", help="Target workspace root directory")
+        sub_plan_alias.add_argument("--host", choices=["antigravity", "claude_code", "opencode", "codex", "generic"], help="Explicit calling host environment")
         sub_plan_alias.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
         sub_plan_alias.set_defaults(func=cmd_call_me_plan)
 
@@ -1685,8 +1754,24 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_verify.add_argument("--files", nargs="*", help="List of expected physical deliverable files")
     sub_verify.add_argument("--commands", nargs="*", help="List of automated verification commands to execute")
     sub_verify.add_argument("--inspect", action="store_true", help="Retrieve previously persisted verification receipt by run ID")
+    sub_verify.add_argument("--verification-only", action="store_true", help="Verify deliverables only for an explicitly declared verification-only workflow")
     sub_verify.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_verify.set_defaults(func=cmd_call_me_verify)
+
+    sub_rec_step = subparsers.add_parser("call-me-record-step", help="Record specialist execution evidence for an authoritative DAG step")
+    sub_rec_step.add_argument("run_id", help="Execution run identifier")
+    sub_rec_step.add_argument("--step-id", required=True, help="Authoritative DAG step identifier")
+    sub_rec_step.add_argument("--role", required=True, help="Actual executing specialist role")
+    sub_rec_step.add_argument("--invocation-id", required=True, help="Native specialist invocation/conversation ID")
+    sub_rec_step.add_argument("--agent-id", help="Actual installed agent ID, if applicable")
+    sub_rec_step.add_argument("--substitution-reason", help="Explicit justification if actual role differs from planned role")
+    sub_rec_step.add_argument("--phase", choices=["initial", "retry", "repair", "adaptation"], default="initial", help="Execution attempt phase")
+    sub_rec_step.add_argument("--outcome", choices=["SUCCEEDED", "FAILED", "ADAPTED"], default="SUCCEEDED", help="Execution outcome")
+    sub_rec_step.add_argument("--instructions-supplied", action="store_true", help="Mark hydrated skill instructions as supplied")
+    sub_rec_step.add_argument("--instructions-applied", action="store_true", help="Mark supplied instructions as applied")
+    sub_rec_step.add_argument("--workspace", help="Target workspace root directory")
+    sub_rec_step.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
+    sub_rec_step.set_defaults(func=cmd_call_me_record_step)
 
     # 'verify' alias available on both call-me and lcs
     sub_verify_alias = subparsers.add_parser("verify", help="Verify physical deliverables and automated tests on disk (alias)")
@@ -1695,6 +1780,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_verify_alias.add_argument("--files", nargs="*", help="List of expected physical deliverable files")
     sub_verify_alias.add_argument("--commands", nargs="*", help="List of automated verification commands to execute")
     sub_verify_alias.add_argument("--inspect", action="store_true", help="Retrieve previously persisted verification receipt by run ID")
+    sub_verify_alias.add_argument("--verification-only", action="store_true", help="Verify deliverables only for an explicitly declared verification-only workflow")
     sub_verify_alias.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_verify_alias.set_defaults(func=cmd_call_me_verify)
 
@@ -1774,10 +1860,27 @@ def _dispatch_cli(prog: str, argv: Optional[List[str]] = None) -> int:
 
     ws_root = getattr(parsed_args, "workspace", None)
     root_arg = parsed_args.root
-    if not root_arg and ws_root:
-        if os.path.exists(os.path.join(ws_root, "lcs.db")):
+    candidate_ws = ws_root or os.getcwd()
+    root_level_db = os.path.join(candidate_ws, "lcs.db")
+    dot_lcs_db = os.path.join(candidate_ws, ".lcs", "lcs.db")
+
+    if not root_arg and ws_root and os.path.exists(root_level_db) and os.path.exists(dot_lcs_db):
+        print(
+            f"Error: Conflicting LCS state databases detected in workspace '{candidate_ws}': "
+            f"both '{root_level_db}' and '{dot_lcs_db}' exist. Pass --root explicitly to select the authoritative state directory.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if root_arg:
+        if os.path.isdir(os.path.join(root_arg, ".lcs")) and not os.path.exists(os.path.join(root_arg, "lcs.db")):
+            root_arg = os.path.join(root_arg, ".lcs")
+    elif ws_root:
+        if os.path.exists(os.path.join(ws_root, ".lcs", "lcs.db")):
+            root_arg = os.path.join(ws_root, ".lcs")
+        elif os.path.exists(os.path.join(ws_root, "lcs.db")):
             root_arg = ws_root
-        elif os.path.exists(os.path.join(ws_root, ".lcs", "lcs.db")):
+        elif os.path.isdir(os.path.join(ws_root, ".lcs")):
             root_arg = os.path.join(ws_root, ".lcs")
     cfg = LCSConfig.resolve(root_override=root_arg, workspace_root=ws_root)
     with LCSContext(config=cfg, auto_migrate=True) as ctx:
@@ -1793,6 +1896,7 @@ def main_call_me(argv: Optional[List[str]] = None) -> int:
         "status", "discover", "search", "inspect", "explain", "profile",
         "match", "params", "plan", "approve", "audit-log", "skill",
         "execute", "run", "serve-mcp", "dashboard", "call-me", "call-me-plan",
+        "call-me-reconcile", "call-me-record-step",
         "call-me-verify", "verify", "install-command", "uninstall-command",
         "inventory", "setup"
     }

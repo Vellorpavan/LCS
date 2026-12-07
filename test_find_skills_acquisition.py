@@ -527,6 +527,16 @@ def test_audit_fulfillment_and_stale_receipt_on_changed_artifact(tmp_path, monke
             p = tmp_path / pf
             if not p.exists():
                 p.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\nif __name__ == '__main__':\n    unittest.main()\n" if "test" in pf else "print('ok')\n")
+        for st in plan_res.get("steps", []):
+            ctx.call_me.record_step_execution(
+                run_id=run_id,
+                step_id=st["step_id"],
+                actual_role=st["role"],
+                invocation_id=f"conv-{st['step_id']}",
+                instructions_supplied=True,
+                instructions_applied=True,
+                workspace_root=str(tmp_path),
+            )
         all_files = sorted(set(plan_files + ["python_cli.py", "test_app.py"]))
         ok = ctx.call_me.verify_deliverables(
             run_id=run_id,

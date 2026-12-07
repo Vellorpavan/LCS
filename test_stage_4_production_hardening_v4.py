@@ -575,6 +575,7 @@ def test_10_clean_wheel_build_contents_audit_and_isolated_install(tmp_path):
     assert res_install.returncode == 0, f"Wheel install failed: {res_install.stderr}"
 
     # Verify lcs executable runs in fresh venv
+    import lcs as _lcs_pkg
     res_lcs = subprocess.run([venv_lcs, "--version"], capture_output=True, text=True, timeout=10, env=clean_env)
     assert res_lcs.returncode == 0
-    assert "3.2.0rc5" in res_lcs.stdout
+    assert _lcs_pkg.__version__ in res_lcs.stdout

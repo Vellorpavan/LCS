@@ -101,6 +101,19 @@ class TestCallMeStage3ProductIdentity(unittest.TestCase):
             plan_obj = json.loads(out.getvalue())
             run_id = plan_obj["request_id"]
 
+        for st in plan_obj.get("steps", []):
+            ret_rec = main_call_me([
+                "call-me-record-step",
+                run_id,
+                "--step-id", st["step_id"],
+                "--role", st["role"],
+                "--invocation-id", f"conv-{st['step_id']}",
+                "--instructions-supplied",
+                "--instructions-applied",
+                "--workspace", self.workspace,
+            ])
+            self.assertEqual(ret_rec, 0)
+
         # 1. call-me verify
         with patch("sys.stdout", new=StringIO()) as out:
             ret = main_call_me([
@@ -144,6 +157,19 @@ class TestCallMeStage3ProductIdentity(unittest.TestCase):
             self.assertIn('"PLAN_READY"', val)
             plan_obj = json.loads(val)
             run_id = plan_obj["request_id"]
+
+        for st in plan_obj.get("steps", []):
+            ret_rec = main([
+                "call-me-record-step",
+                run_id,
+                "--step-id", st["step_id"],
+                "--role", st["role"],
+                "--invocation-id", f"conv-{st['step_id']}",
+                "--instructions-supplied",
+                "--instructions-applied",
+                "--workspace", self.workspace,
+            ])
+            self.assertEqual(ret_rec, 0)
 
         with patch("sys.stdout", new=StringIO()) as out:
             ret_ver = main([

@@ -693,13 +693,24 @@ class LCSCoreBridge:
         - Hydrates full specialist instructions for each step
         - Specifies expected deliverables and verification criteria
         """
-        # Ensure live capability discovery
+        # Ensure live capability discovery (reuse recent validated snapshot within 5m unless forced)
         if hasattr(self.ctx, "inventory") and self.ctx.inventory:
+            import time as _time
+            force_refresh = bool((initial_inputs or {}).get("force_refresh", False))
+            last_ts = getattr(self.ctx.inventory, "_last_refresh_ts", None)
             adapters = self.ctx.adapter_registry.list_all() if hasattr(self.ctx, "adapter_registry") else None
-            try:
-                self.ctx.inventory.refresh_discovery(adapters=adapters)
-            except Exception as e:
-                logger.debug(f"Discovery refresh error in plan: {e}")
+            has_snapshot = (
+                self.ctx.inventory.total_count > 0
+                and last_ts is not None
+                and (_time.monotonic() - last_ts) < 300.0
+                and (not adapters or self.ctx.inventory._try_reuse_cross_process_snapshot(adapters))
+            )
+            if force_refresh or not has_snapshot:
+                try:
+                    self.ctx.inventory.refresh_discovery(adapters=adapters)
+                    self.ctx.inventory._last_refresh_ts = _time.monotonic()
+                except Exception as e:
+                    logger.debug(f"Discovery refresh error in plan: {e}")
 
         # Determine active caller environment
         active_host = (getattr(request, "invocation_environment", None) or getattr(request, "caller_environment", None) or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "") or "").lower()
@@ -738,7 +749,8 @@ class LCSCoreBridge:
                         max_steps=8,
                     )
                 acquisition_report = None
-                if reasoning_res and getattr(reasoning_res, "gaps", None):
+                skip_external_acq = bool(host_decision) and not (initial_inputs or {}).get("force_acquisition")
+                if reasoning_res and getattr(reasoning_res, "gaps", None) and not skip_external_acq:
                     try:
                         from ..intelligence.find_skills_provider import (
                             AcquisitionPolicy,
@@ -964,12 +976,63 @@ class LCSCoreBridge:
 
         default_files = sorted(list(all_deliverables_set)) if all_deliverables_set else ["main.py", "test_service.py"]
         default_cmds = sorted(list(all_verification_cmds_set))
-        if not default_cmds and any(w in request.original_instruction.lower() for w in ("unit test", "unit tests", "pytest", "unittest", "test suite", "integration test")):
-            default_cmds = ["pytest -q"] if "pytest" in request.original_instruction.lower() else ["python3 -m unittest -v"]
-        require_tests_pass = bool(default_cmds)
+        obj_lower = request.original_instruction.lower()
+        requires_functional_tests = any(
+            w in obj_lower
+            for w in (
+                "unit test", "unit tests", "functional test", "functional tests",
+                "automated functional", "automated test", "automated tests",
+                "pytest", "unittest", "test suite", "integration test",
+            )
+        )
+        requires_browser_tests = any(
+            w in obj_lower
+            for w in (
+                "browser test", "browser tests", "browser e2e", "e2e browser",
+                "playwright", "selenium", "cypress", "end-to-end browser",
+            )
+        )
+        if requires_functional_tests and not default_cmds:
+            default_cmds = ["pytest -q"] if "pytest" in obj_lower else ["python3 -m unittest -v"]
 
+        def _is_browser_cmd(cmd_str: str) -> bool:
+            cl = cmd_str.lower()
+            return any(tok in cl for tok in ("browser", "e2e", "playwright", "selenium", "cypress"))
+
+        browser_cmds = [c for c in default_cmds if _is_browser_cmd(c)]
+        if requires_browser_tests and not browser_cmds:
+            browser_files = [
+                f for f in default_files
+                if any(tok in os.path.basename(f).lower() for tok in ("browser", "e2e", "playwright"))
+            ]
+            target_browser_file = browser_files[0] if browser_files else "test_browser_e2e.py"
+            if target_browser_file not in default_files:
+                default_files = sorted(default_files + [target_browser_file])
+            b_cmd = f"pytest -q {target_browser_file}" if "pytest" in obj_lower else f"python3 {target_browser_file}"
+            if b_cmd not in default_cmds:
+                default_cmds.append(b_cmd)
+            browser_cmds = [b_cmd]
+
+        require_tests_pass = bool(default_cmds) or requires_functional_tests or requires_browser_tests
+
+        verification_only = bool(
+            (initial_inputs or {}).get("verification_only")
+            or (isinstance(host_decision, dict) and host_decision.get("verification_only"))
+        )
+        has_validation_errors = bool(reasoning_res and getattr(reasoning_res, "validation_errors", None))
+        is_blocked_plan = (not verification_only) and (not steps or not waves or (has_validation_errors and not steps))
+        plan_status = "PLAN_BLOCKED" if is_blocked_plan else "PLAN_READY"
+        blocked_reason = None
+        if is_blocked_plan:
+            errs = list(getattr(reasoning_res, "validation_errors", []) or []) if reasoning_res else []
+            blocked_reason = errs[0] if errs else "No valid executable capabilities or DAG steps resolved for objective."
+
+        import datetime as _dt
         plan_packet = {
-            "status": "PLAN_READY",
+            "status": plan_status,
+            "blocked_reason": blocked_reason,
+            "verification_only": verification_only,
+            "created_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             "request_id": request.request_id,
             "objective": request.original_instruction,
             "workspace_root": os.path.abspath(workspace_root or os.getcwd()),
@@ -989,32 +1052,116 @@ class LCSCoreBridge:
                 "require_physical_files": True,
                 "disallow_escapes": True,
                 "require_tests_pass": require_tests_pass,
+                "require_functional_tests": requires_functional_tests,
+                "require_browser_tests": requires_browser_tests,
                 "expected_files": default_files,
-                "verification_commands": default_cmds
+                "verification_commands": default_cmds,
+                "browser_verification_commands": browser_cmds,
+                "obligations": {
+                    "artifact_existence": True,
+                    "artifact_integrity": True,
+                    "functional_execution": requires_functional_tests,
+                    "browser_execution": requires_browser_tests,
+                },
             },
             "semantic_reasoning": reasoning_res.to_dict() if reasoning_res else None,
             "acquisition_report": acquisition_report if "acquisition_report" in locals() else None,
         }
 
-        # Wire ProjectContractManager into native execution plan
+        # Wire ProjectContractManager into native execution plan with canonical DAG identity validation
         try:
+            import re as _re
             from ..sync.contract import ProjectContractManager
             contract_mgr = ProjectContractManager(workspace_root or os.getcwd())
+            auth_comps = [
+                {
+                    "name": s["step_id"],
+                    "owner_role": s["role"],
+                    "files": s.get("expected_deliverables", default_files),
+                    "dependencies": s.get("dependencies", []),
+                }
+                for s in steps
+            ]
+            contract_mgr.reconcile_authoritative_components(auth_comps, run_id=request.request_id)
+
+            canonical_ids = {s["step_id"] for s in steps}
+            alias_map: Dict[str, List[str]] = {}
             for s in steps:
-                contract_mgr.register_component(
-                    name=s["step_id"],
-                    owner_role=s["role"],
-                    files=s.get("expected_deliverables", default_files),
-                    dependencies=s.get("dependencies", [])
-                )
+                sid = s["step_id"]
+                for alias in (
+                    sid,
+                    s.get("display_name", ""),
+                    s.get("capability_urn", ""),
+                    _re.sub(r"^step-\d+-", "", sid),
+                ):
+                    if alias:
+                        bucket = alias_map.setdefault(alias, [])
+                        if sid not in bucket:
+                            bucket.append(sid)
+
+            def _resolve_canonical(ref: str) -> str:
+                if ref in canonical_ids:
+                    return ref
+                matches = alias_map.get(ref, [])
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise ValueError(f"Ambiguous contract component reference '{ref}' matches {matches}.")
+                # Allow matching after stripping step-<n>- prefix from host reference
+                stripped = _re.sub(r"^step-\d+-", "", ref)
+                s_matches = alias_map.get(stripped, [])
+                if len(s_matches) == 1:
+                    return s_matches[0]
+                raise ValueError(f"Unresolved contract component reference '{ref}' not in authoritative DAG {sorted(canonical_ids)}.")
+
+            explicit_ifaces = (host_decision or {}).get("shared_interfaces") if isinstance(host_decision, dict) else None
+            if isinstance(explicit_ifaces, list) and explicit_ifaces:
+                for iface in explicit_ifaces:
+                    if not isinstance(iface, dict) or not iface.get("name") or not iface.get("provider"):
+                        raise ValueError(f"Invalid shared_interfaces entry: {iface}")
+                    resolved_provider = _resolve_canonical(str(iface["provider"]))
+                    resolved_consumers = [_resolve_canonical(str(c)) for c in (iface.get("consumers") or [])]
+                    contract_mgr.declare_interface(
+                        interface_name=iface["name"],
+                        schema_spec=iface.get("schema", {}),
+                        provider_component=resolved_provider,
+                        consumer_components=resolved_consumers,
+                        validate_components=True,
+                    )
+            elif len(steps) >= 2:
+                producers = [s["step_id"] for s in steps if s.get("phase_rank", 0) == 0]
+                consumers = [s["step_id"] for s in steps if s.get("phase_rank", 0) > 0]
+                if not consumers:
+                    producers = [steps[0]["step_id"]]
+                    consumers = [s["step_id"] for s in steps[1:]]
+                if producers and consumers:
+                    contract_mgr.declare_interface(
+                        interface_name="AppIntegrationContract",
+                        schema_spec={
+                            "expected_files": default_files,
+                            "verification_commands": default_cmds,
+                        },
+                        provider_component=producers[0],
+                        consumer_components=consumers,
+                        validate_components=True,
+                    )
             plan_packet["project_contract"] = {
                 "contract_id": contract_mgr.contract.get("contract_id"),
                 "version": contract_mgr.version,
                 "components": list(contract_mgr.contract.get("components", {}).keys()),
                 "interfaces": list(contract_mgr.contract.get("interfaces", {}).keys())
             }
+        except ValueError as contract_err:
+            plan_packet["status"] = "CONTRACT_VALIDATION_FAILED"
+            plan_packet["error"] = str(contract_err)
+            plan_packet["project_contract"] = None
+            return plan_packet
         except Exception:
             plan_packet["project_contract"] = None
+
+        if is_blocked_plan:
+            plan_packet["project_contract"] = None
+            return plan_packet
 
         # Persist authentic planned run to prevent fabricated run IDs
         try:
@@ -1031,4 +1178,328 @@ class LCSCoreBridge:
             pass
 
         return plan_packet
+
+    def reconcile_plan(
+        self,
+        run_id: str,
+        workspace_root: Optional[str] = None,
+        revised_deliverables: Optional[List[str]] = None,
+        revised_verification_commands: Optional[List[str]] = None,
+        justification: str = "",
+        shared_interfaces: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Controlled plan-to-execution reconciliation:
+        Updates authoritative deliverables, verification commands, and shared contract
+        interfaces while preserving original objective, authorization boundaries,
+        historical plan revisions, and fail-closed verification obligations.
+        """
+        from ..verification.persistence import VerificationAuditStore
+        from ..verification.gates import DeliverableVerificationGate
+        from ..sync.contract import ProjectContractManager
+        import datetime
+
+        if not justification or not justification.strip():
+            return {"status": "RECONCILIATION_REJECTED", "error": "Reconciliation requires a non-empty justification."}
+
+        planned = VerificationAuditStore.get_planned_run(self.ctx.conn, run_id) if hasattr(self.ctx, "conn") and self.ctx.conn else None
+        if not planned:
+            return {"status": "RECONCILIATION_REJECTED", "error": f"Unknown run ID '{run_id}'."}
+
+        planned_ws = os.path.abspath(planned.get("workspace_root") or "")
+        actual_ws = os.path.abspath(workspace_root or planned_ws)
+        if planned_ws != actual_ws:
+            return {"status": "RECONCILIATION_REJECTED", "error": f"Workspace '{actual_ws}' does not match planned workspace '{planned_ws}'."}
+
+        plan_dict = dict(planned.get("plan") or {})
+        ver_crit = dict(plan_dict.get("verification_criteria") or {})
+        require_files = bool(ver_crit.get("require_physical_files", True))
+        require_tests = bool(ver_crit.get("require_tests_pass", False))
+        require_browser = bool(ver_crit.get("require_browser_tests", False))
+
+        new_files = list(ver_crit.get("expected_files") or [])
+        if revised_deliverables is not None:
+            cleaned_files: List[str] = []
+            for d in revised_deliverables:
+                if not isinstance(d, str) or not d.strip() or ".." in d or os.path.isabs(d) or ":" in d:
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Unsafe or invalid deliverable path '{d}'."}
+                cleaned_files.append(d.strip())
+            if require_files and not cleaned_files:
+                return {"status": "RECONCILIATION_REJECTED", "error": "Cannot clear expected_deliverables when require_physical_files=True."}
+            if require_tests:
+                has_test_file = any(
+                    any(tok in os.path.basename(f).lower() for tok in ("test", "spec"))
+                    for f in cleaned_files
+                )
+                orig_had_test = any(
+                    any(tok in os.path.basename(f).lower() for tok in ("test", "spec"))
+                    for f in (ver_crit.get("expected_files") or [])
+                )
+                if orig_had_test and not has_test_file:
+                    return {"status": "RECONCILIATION_REJECTED", "error": "Cannot remove mandatory test deliverables when require_tests_pass=True."}
+            if require_browser:
+                has_browser_file = any(
+                    any(tok in os.path.basename(f).lower() for tok in ("browser", "e2e", "playwright"))
+                    for f in cleaned_files
+                )
+                if not has_browser_file:
+                    return {"status": "RECONCILIATION_REJECTED", "error": "Cannot remove mandatory browser test deliverable when require_browser_tests=True."}
+            new_files = cleaned_files
+
+        new_cmds = list(ver_crit.get("verification_commands") or [])
+        if revised_verification_commands is not None:
+            import shlex as _shlex
+            cleaned_cmds = [c.strip() for c in revised_verification_commands if isinstance(c, str) and c.strip()]
+            if require_tests and not cleaned_cmds:
+                return {"status": "RECONCILIATION_REJECTED", "error": "Cannot remove verification_commands when require_tests_pass=True."}
+            for c in cleaned_cmds:
+                if any(op in c for op in ("&&", "||", ";", "|", "`", "$(", ">", "<")):
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Shell chaining or redirection is prohibited in verification command '{c}'."}
+                try:
+                    tokens = _shlex.split(c)
+                except ValueError as exc:
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Malformed verification command '{c}': {exc}"}
+                if not tokens:
+                    return {"status": "RECONCILIATION_REJECTED", "error": "Empty verification command."}
+                exe = tokens[0]
+                base_exe = os.path.basename(exe).lower()
+                if base_exe not in DeliverableVerificationGate.ALLOWED_VERIFICATION_BINARIES and "python" not in base_exe and "pytest" not in base_exe:
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Verification binary '{base_exe}' is not in ALLOWED_VERIFICATION_BINARIES."}
+                # Reject trivial exit-zero or inline execution commands
+                lower_tokens = [t.lower() for t in tokens[1:]]
+                if any(t in ("-c", "-e", "--eval", "--version", "-v", "--help", "-h", "--collect-only") for t in lower_tokens):
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Trivial or inline verification command '{c}' is not an acceptable functional test."}
+                for tok in tokens[1:]:
+                    if ".." in tok:
+                        return {"status": "RECONCILIATION_REJECTED", "error": f"Verification command argument '{tok}' escapes authorized workspace."}
+                    if os.path.isabs(tok) or tok.startswith(("/", "\\")):
+                        try:
+                            confined = os.path.commonpath([actual_ws, os.path.abspath(tok)]) == actual_ws
+                        except ValueError:
+                            confined = False
+                        if not confined:
+                            return {"status": "RECONCILIATION_REJECTED", "error": f"Verification command argument '{tok}' escapes authorized workspace."}
+            if require_browser:
+                if not any(any(bt in c.lower() for bt in ("browser", "e2e", "playwright", "selenium", "cypress")) for c in cleaned_cmds):
+                    return {"status": "RECONCILIATION_REJECTED", "error": "Cannot remove mandatory browser verification command when require_browser_tests=True."}
+            new_cmds = cleaned_cmds
+
+        revisions = list(plan_dict.get("plan_revisions") or [])
+        rev_num = len(revisions) + 1
+        revisions.append({
+            "revision": rev_num,
+            "previous_expected_files": list(ver_crit.get("expected_files") or []),
+            "previous_verification_commands": list(ver_crit.get("verification_commands") or []),
+            "revised_expected_files": new_files,
+            "revised_verification_commands": new_cmds,
+            "justification": justification.strip(),
+            "reconciled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
+        plan_dict["plan_revisions"] = revisions
+        ver_crit["expected_files"] = new_files
+        ver_crit["verification_commands"] = new_cmds
+        plan_dict["verification_criteria"] = ver_crit
+        if revised_deliverables is not None:
+            plan_dict["expected_deliverables"] = [
+                {
+                    "step_id": "reconciled",
+                    "description": "Reconciled authorized deliverables",
+                    "files": list(new_files),
+                }
+            ]
+            for s in plan_dict.get("steps") or []:
+                if isinstance(s, dict):
+                    s["expected_deliverables"] = list(new_files)
+
+        # Update ProjectContractManager interfaces if provided (validated against authoritative DAG)
+        contract_mgr = ProjectContractManager(actual_ws)
+        if shared_interfaces:
+            for iface in shared_interfaces:
+                if isinstance(iface, dict) and iface.get("name") and iface.get("provider"):
+                    iname = iface["name"]
+                    try:
+                        if iname in contract_mgr.contract.get("interfaces", {}):
+                            known = set(contract_mgr.contract.get("components", {}).keys())
+                            if iface["provider"] not in known:
+                                raise ValueError(f"Unresolved provider '{iface['provider']}' not in authoritative DAG.")
+                            contract_mgr.update_interface(iname, iface.get("schema", {}), actor_role=iface["provider"])
+                        else:
+                            contract_mgr.declare_interface(
+                                iname,
+                                iface["provider"],
+                                list(iface.get("consumers") or []),
+                                iface.get("schema", {}),
+                                validate_components=True,
+                            )
+                    except (KeyError, ValueError) as exc:
+                        return {"status": "RECONCILIATION_REJECTED", "error": str(exc)}
+
+        VerificationAuditStore.record_planned_run(
+            conn=self.ctx.conn,
+            run_id=run_id,
+            objective=planned["objective"],
+            workspace_root=actual_ws,
+            plan_dict=plan_dict,
+        )
+        return {
+            "status": "RECONCILED",
+            "run_id": run_id,
+            "revision": rev_num,
+            "expected_files": new_files,
+            "verification_commands": new_cmds,
+            "contract_version": contract_mgr.version,
+        }
+
+    def record_step_execution(
+        self,
+        run_id: str,
+        step_id: str,
+        actual_role: str,
+        invocation_id: str,
+        actual_agent_id: Optional[str] = None,
+        substitution_reason: Optional[str] = None,
+        instructions_supplied: bool = False,
+        instructions_applied: bool = False,
+        attempt_phase: str = "initial",
+        outcome: str = "SUCCEEDED",
+        workspace_root: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Records actual specialist execution evidence linked to an authoritative DAG step,
+        appending to step_execution_history (never overwriting prior attempts/repairs) and
+        enforcing explicit justification for any agent/role substitution.
+        """
+        from ..verification.persistence import VerificationAuditStore
+        from ..sync.contract import ProjectContractManager
+        import datetime
+
+        inv_clean = str(invocation_id or "").strip()
+        inv_lower = inv_clean.lower()
+        _INVALID_INV_TOKENS = {
+            "placeholder", "fake", "dummy", "none", "null", "n/a", "na",
+            "todo", "tbd", "unknown", "mock", "mock-id", "fabricated",
+        }
+        if not inv_clean or len(inv_clean) < 4 or inv_lower in _INVALID_INV_TOKENS or inv_lower.startswith("placeholder"):
+            return {
+                "status": "EXECUTION_RECORD_REJECTED",
+                "error": f"Invalid or placeholder invocation_id '{invocation_id}' rejected.",
+            }
+
+        outcome_norm = str(outcome or "SUCCEEDED").strip().upper()
+        if outcome_norm not in ("SUCCEEDED", "FAILED", "SKIPPED", "ADAPTED"):
+            return {
+                "status": "EXECUTION_RECORD_REJECTED",
+                "error": f"Unsupported execution outcome '{outcome}'. Must be SUCCEEDED, FAILED, SKIPPED, or ADAPTED.",
+            }
+
+        planned = VerificationAuditStore.get_planned_run(self.ctx.conn, run_id) if hasattr(self.ctx, "conn") and self.ctx.conn else None
+        if not planned:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": f"Unknown run ID '{run_id}'."}
+
+        planned_ws = os.path.abspath(planned.get("workspace_root") or "")
+        actual_ws = os.path.abspath(workspace_root or planned_ws)
+        if planned_ws != actual_ws:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": "Workspace mismatch."}
+
+        plan_dict = dict(planned.get("plan") or {})
+        steps = plan_dict.get("steps") or []
+        target_step = next((s for s in steps if isinstance(s, dict) and s.get("step_id") == step_id), None)
+        if not target_step:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": f"Step '{step_id}' not found in authoritative DAG."}
+
+        planned_agent_id = target_step.get("agent_id")
+        planned_role = target_step.get("role")
+        is_dynamic_planned = planned_agent_id is None
+        substituted = (actual_role != planned_role) or (
+            planned_agent_id is not None and actual_agent_id is not None and actual_agent_id != planned_agent_id
+        )
+        if substituted and (not substitution_reason or not str(substitution_reason).strip()):
+            return {
+                "status": "EXECUTION_RECORD_REJECTED",
+                "error": f"Unrecorded agent substitution ({planned_role} -> {actual_role}) requires explicit substitution_reason.",
+            }
+
+        plan_revision = len(plan_dict.get("plan_revisions") or [])
+        exec_history = dict(plan_dict.get("step_execution_history") or {})
+        exec_records = dict(plan_dict.get("step_execution_records") or {})
+
+        # Enforce dependency completion before recording a dependent step as SUCCEEDED
+        if outcome_norm in ("SUCCEEDED", "ADAPTED"):
+            for edge in plan_dict.get("dag_edges") or []:
+                if isinstance(edge, (list, tuple)) and len(edge) >= 2 and edge[1] == step_id:
+                    pred_id = edge[0]
+                    pred_hist = exec_history.get(pred_id) or []
+                    pred_ok = any(
+                        isinstance(r, dict)
+                        and r.get("outcome") in ("SUCCEEDED", "ADAPTED")
+                        and r.get("plan_revision", 0) == plan_revision
+                        for r in pred_hist
+                    )
+                    if not pred_ok:
+                        pred_rec = exec_records.get(pred_id)
+                        pred_ok = bool(
+                            isinstance(pred_rec, dict)
+                            and pred_rec.get("outcome") in ("SUCCEEDED", "ADAPTED")
+                            and pred_rec.get("plan_revision", 0) == plan_revision
+                        )
+                    if not pred_ok:
+                        return {
+                            "status": "EXECUTION_RECORD_REJECTED",
+                            "error": f"Dependency violation: predecessor step '{pred_id}' has not completed at plan_revision {plan_revision}.",
+                        }
+
+        contract_version = None
+        if os.path.isfile(os.path.join(actual_ws, ".lcs", "project_contract.json")):
+            try:
+                contract_version = ProjectContractManager(actual_ws).version
+            except Exception:
+                pass
+
+        step_hist = list(exec_history.get(step_id) or [])
+        attempt_index = len(step_hist) + 1
+
+        record = {
+            "attempt_index": attempt_index,
+            "attempt_phase": attempt_phase,
+            "outcome": outcome_norm,
+            "evidence_provenance": "host_reported",
+            "plan_revision": plan_revision,
+            "contract_version": contract_version,
+            "step_id": step_id,
+            "capability_urn": target_step.get("capability_urn"),
+            "planned_role": planned_role,
+            "planned_agent_id": planned_agent_id,
+            "planned_agent_source": target_step.get("agent_source"),
+            "is_dynamic_planned_role": is_dynamic_planned,
+            "actual_role": actual_role,
+            "actual_agent_id": actual_agent_id,
+            "invocation_id": inv_clean,
+            "substituted": substituted,
+            "substitution_reason": substitution_reason.strip() if substitution_reason else None,
+            "instructions_indexed": bool(target_step.get("instructions")),
+            "instructions_hydrated": bool(target_step.get("instructions")),
+            "instructions_supplied": bool(instructions_supplied),
+            "instructions_applied": bool(instructions_applied),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        step_hist.append(record)
+        exec_history[step_id] = step_hist
+        exec_records[step_id] = record
+        plan_dict["step_execution_history"] = exec_history
+        plan_dict["step_execution_records"] = exec_records
+
+        VerificationAuditStore.record_planned_run(
+            conn=self.ctx.conn,
+            run_id=run_id,
+            objective=planned["objective"],
+            workspace_root=actual_ws,
+            plan_dict=plan_dict,
+        )
+        return {
+            "status": "EXECUTION_RECORDED",
+            "run_id": run_id,
+            "attempt_index": attempt_index,
+            "history_length": len(step_hist),
+            "record": record,
+        }
 

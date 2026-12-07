@@ -422,6 +422,12 @@ class DeliverableVerificationGate(BaseVerificationGate):
     5. Artifacts are digested into CAS for permanent auditability.
     """
 
+    ALLOWED_VERIFICATION_BINARIES = {
+        "python", "python3", "pytest", "py.test", "unittest",
+        "node", "npm", "npx", "vitest", "jest",
+        "cargo", "go",
+    }
+
     EXPLICIT_PERMITTED_ENV_VARS = {
         # System execution & path
         "PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "WINDIR",
@@ -531,11 +537,7 @@ class DeliverableVerificationGate(BaseVerificationGate):
         )
 
         # 2. Automated test / verification command execution with strict governance & confinement
-        ALLOWED_VERIFICATION_BINARIES = {
-            "python", "python3", "pytest", "py.test", "unittest",
-            "node", "npm", "npx", "vitest", "jest",
-            "cargo", "go"
-        }
+        ALLOWED_VERIFICATION_BINARIES = self.ALLOWED_VERIFICATION_BINARIES
         failed_commands = []
         command_results = []
         governance_violations = []
@@ -560,8 +562,13 @@ class DeliverableVerificationGate(BaseVerificationGate):
                     continue
 
                 raw_binary = cmd_tokens[0]
-                if raw_binary in ("python", "python3") and sys.executable:
+                env_py = os.environ.get("CALL_ME_VERIFICATION_PYTHON") or os.environ.get("LCS_VERIFICATION_PYTHON")
+                if raw_binary in ("python", "python3") and env_py and os.path.isfile(env_py) and os.access(env_py, os.X_OK):
+                    resolved_exe = env_py
+                elif raw_binary in ("python", "python3") and sys.executable:
                     resolved_exe = sys.executable
+                elif os.path.isabs(raw_binary) and os.path.isfile(raw_binary) and os.access(raw_binary, os.X_OK):
+                    resolved_exe = raw_binary
                 else:
                     resolved_exe = shutil.which(raw_binary)
                 if not resolved_exe:

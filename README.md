@@ -63,7 +63,7 @@ Full backward compatibility is preserved for canonical `lcs` commands (`lcs call
 
 ---
 
-## Key Features (`v3.2.0rc4` Published + `v3.2.0rc5` Candidate)
+## Key Features (`v3.2.0rc5` Published + `v3.2.0rc6` Candidate)
 
 1. **Universal Local-First Setup (`lcs setup`)**:
    - Install once globally (`~/.lcs`) with automatic project-local state fallback (`./.lcs`).
@@ -83,10 +83,14 @@ Full backward compatibility is preserved for canonical `lcs` commands (`lcs call
    - Cross-process file locking on POSIX (`fcntl.flock`) and Windows (`kernel32.LockFileEx`).
 6. **Local & Acquired Multi-Skill Composition + Bidirectional Sync**:
    - Topological wave scheduling (`Phase 0` components -> `Phase 1` assembly -> `Phase 2` verification) across local and acquired skills, with `ProjectContractManager` interface mutation invalidation (`NEEDS_UPDATE`) and evidence-backed adaptation (`mark_component_adapted`).
-7. **Objective Fulfillment Verification & Artifact-Drift Invalidation (`v3.2.0rc5` Candidate)**:
-   - Distinguishes raw artifact/test exit codes from genuine objective fulfillment (`FULFILLED`, `PARTIAL_SUBSTITUTE`, `UNFULFILLED`), blocking weaker fallback substitutes and skipped mandatory tests.
+7. **Objective Fulfillment Verification & Artifact-Drift Invalidation (`v3.2.0rc5` / `v3.2.0rc6`)**:
+   - Distinguishes raw artifact/test exit codes from genuine objective fulfillment (`FULFILLED`, `PARTIAL_SUBSTITUTE`, `UNFULFILLED`), blocking weaker fallback substitutes, obsolete plan-revision receipts, and skipped mandatory functional or browser tests (`CALL_ME_VERIFICATION_PYTHON`).
    - Persists cryptographic SHA-256 receipts in SQLite and CAS, inspectable from a separate process via `lcs --root <dir> call-me-verify <run-id> --workspace <dir> --inspect --format-json`.
    - Re-verifies persisted `file_digests` against current disk state and contract staleness (`historical_verified` vs. `currently_valid` / `is_stale`), returning nonzero exit code `1` when deliverables have drifted.
+8. **Canonical Contract Identity, Append-Only Execution History & Purpose Eligibility (`v3.2.0rc6` Candidate)**:
+   - Supersedes preliminary planning components cleanly (`reconcile_authoritative_components`) and fails closed on unresolved/ambiguous `shared_interfaces` references.
+   - Records every specialist dispatch, substitution reason, retry, repair, and adaptation in append-only `step_execution_history` (`lcs call-me-record-step`) and validates adapted component invocation IDs against recorded execution history.
+   - Enforces purpose-level semantic eligibility (`_PLATFORM_SPECIALIZATION_MARKERS`, permission-escalation mismatch checks) even under host-assisted justifications.
 
 ---
 
@@ -343,14 +347,15 @@ LCS runs automated CI testing across all supported operating systems and Python 
 
 ---
 
-## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc4` Published / `v3.2.0rc5` Candidate)
+## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc5` Published / `v3.2.0rc6` Candidate)
 
 > [!NOTE]
-> **`v3.2.0rc4` is the latest published experimental release candidate**; `v3.2.0rc5` is a security and verification integrity release-candidate preparation on `feat/rc5-security-hardening`. All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
+> **`v3.2.0rc5` is the latest published experimental prerelease** (`c351429677027b16664af2f1ed7ad0c998704297`); `v3.2.0rc6` is the runtime integrity, orchestration, and verification closure release candidate. All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
 
 ### What Is Tested vs. Pending
-- **Cross-Platform Automated Test Suite**: `v3.2.0rc4` passed the 15-job CI matrix across Ubuntu, macOS, and Windows (Python 3.10–3.13) + 3 platform installer jobs. `v3.2.0rc5` adds environment-independent host classification tests and security/drift regression coverage (cross-platform CI pending branch push/PR verification).
-- **Live-Verified vs. Fixture-Verified Mechanisms**: Real `npx skills@1.4.4` discovery/pinned acquisition, real Playwright Chromium E2E, Antigravity subagent delegation + bidirectional contract sync, and separate-process `--inspect` artifact-drift invalidation are **live-verified**; malicious script quarantine, symlink/traversal/oversized-file rejection, `OFFLINE` zero-subprocess blocking, and `TRUSTED_AUTO` lookalike/unresolvable-ref rejection are **fixture-verified** in automated tests.
+- **Cross-Platform Automated Test Suite**: `v3.2.0rc5` passed the 15-job CI matrix across Ubuntu, macOS, and Windows (Python 3.10–3.14). `v3.2.0rc6` adds canonical contract identity, append-only `step_execution_history`, requirement-level browser verification, purpose-level semantic eligibility, and controlled `call-me-reconcile` regression coverage (cross-platform CI pending branch push/PR verification).
+- **Live-Verified vs. Host-Reported / Fixture-Verified Mechanisms**: Real `npx skills@1.4.4` discovery/pinned acquisition, real Playwright Chromium E2E, Antigravity subagent delegation + bidirectional contract sync (`InventoryAPI` v1 -> v2), and separate-process `--inspect` artifact-drift invalidation are **live-verified**; malicious script quarantine, symlink/traversal/oversized-file rejection, `OFFLINE` zero-subprocess blocking, and `TRUSTED_AUTO` lookalike/unresolvable-ref rejection are **fixture-verified** in automated tests. Native subagent `conversationId` evidence is host-reported rather than independently cryptographically attested by the host runtime.
+- **Deferred Performance Optimization**: In-process snapshot reuse reduces host-assisted replanning from `329s` to `0.045s` across `1,092+` capabilities, whereas separate-process CLI invocations still incur cold/warm discovery + CAS check latency (`~19s`–`114s` on `1,093` capabilities); cross-process CLI snapshot caching optimization is explicitly deferred beyond `v3.2.0rc6`.
 - **Native Host Subagent Execution vs. Fresh-Session Slash-Command Trace**: Multi-agent dispatch (`invoke_subagent`) and synchronized contract adaptation have been **demonstrated on Google Antigravity**, while a genuine fresh-session Antigravity UI `/call-me` end-to-end trace remains a manual acceptance item. Adapters for Claude Code, OpenCode, Codex, and custom hosts are **protocol/template-verified** and do not share identical native subagent APIs.
 - **External Acquisition Integrity & Confinement Limitations**:
   - `npx skills@1.4.4 add` does not accept a commit hash argument directly; Call Me resolves and pins the 40-char commit SHA before install, fetches `SKILL.md` from that immutable commit URL, verifies `SKILL.md` digest + scans all installed files/symlinks/sizes before activation, and writes `repository` + `commit` + `content_digest` to `skills-lock.json`. This provides strong integrity binding for `SKILL.md` and pre-activation hygiene, not full OS-level sandboxing or complete supply-chain security.
