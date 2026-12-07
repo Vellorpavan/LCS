@@ -85,6 +85,17 @@ class TestCallMeStage4InstallationAndAudit(unittest.TestCase):
         with open(test_py, "w") as f:
             f.write("import unittest\nfrom main import health\n\nclass TestHealth(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(health()['status'], 'healthy')\n\nif __name__ == '__main__': unittest.main()\n")
 
+        for st in plan_packet.get("steps", []):
+            self.ctx.call_me.record_step_execution(
+                run_id=run_id,
+                step_id=st["step_id"],
+                actual_role=st["role"],
+                invocation_id=f"conv-{st['step_id']}",
+                instructions_supplied=True,
+                instructions_applied=True,
+                workspace_root=self.workspace,
+            )
+
         # 3. Verify deliverables
         res = self.ctx.call_me.verify_deliverables(
             run_id=run_id,

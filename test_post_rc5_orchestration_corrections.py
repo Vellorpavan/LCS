@@ -352,6 +352,14 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
                     "        self.assertEqual(run([1, 2]), {'count': 2})\n"
                 )
 
+            for st in stored["plan"]["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}-rev1",
+                    instructions_supplied=True, instructions_applied=True,
+                    workspace_root=tmpdir,
+                )
+
             ver = ctx.call_me.verify_deliverables(
                 run_id=run_id,
                 expected_files=["cli.py", "analytics.py", "test_cli.py"],
@@ -534,6 +542,13 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
                     "class T(unittest.TestCase):\n"
                     "    def test_ok(self):\n        self.assertEqual(run(), 1)\n"
                 )
+            for st in VerificationAuditStore.get_planned_run(ctx.conn, run_id)["plan"]["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}-rev0",
+                    instructions_supplied=True, instructions_applied=True,
+                    workspace_root=tmpdir,
+                )
             v0 = ctx.call_me.verify_deliverables(run_id=run_id, workspace_root=tmpdir)
             self.assertTrue(v0["is_verified"])
             r0 = VerificationAuditStore.get_verification_receipt(ctx.conn, run_id=run_id, workspace_root=tmpdir)
@@ -560,6 +575,13 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             # 6. Create new deliverable and re-verify: new receipt is currently_valid=True
             with open(os.path.join(tmpdir, "metrics.py"), "w", encoding="utf-8") as f:
                 f.write("def metric():\n    return 42\n")
+            for st in VerificationAuditStore.get_planned_run(ctx.conn, run_id)["plan"]["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}-rev1",
+                    instructions_supplied=True, instructions_applied=True,
+                    workspace_root=tmpdir,
+                )
             v1 = ctx.call_me.verify_deliverables(run_id=run_id, workspace_root=tmpdir)
             self.assertTrue(v1["is_verified"])
             r1 = VerificationAuditStore.get_verification_receipt(ctx.conn, run_id=run_id, workspace_root=tmpdir)
@@ -684,6 +706,13 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             # Passing browser test satisfies both functional & browser obligations
             with open(os.path.join(tmpdir, "test_browser_e2e.py"), "w", encoding="utf-8") as f:
                 f.write("print('BROWSER_E2E_OK')\n")
+            for st in VerificationAuditStore.get_planned_run(ctx.conn, run_id)["plan"]["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}-ok",
+                    instructions_supplied=True, instructions_applied=True,
+                    workspace_root=tmpdir,
+                )
             v_ok = ctx.call_me.verify_deliverables(run_id=run_id, workspace_root=tmpdir)
             self.assertTrue(v_ok["is_verified"], f"Expected verification pass: {v_ok}")
 
@@ -826,6 +855,7 @@ class TestPostRC5OrchestrationCorrections(unittest.TestCase):
             r2 = ctx.call_me.record_step_execution(
                 run_id=run_id, step_id=step_id, actual_role="svc-specialist",
                 invocation_id="conv-repair-002", substitution_reason="Repair after test failure",
+                instructions_supplied=True, instructions_applied=True,
                 attempt_phase="repair", outcome="SUCCEEDED", workspace_root=tmpdir,
             )
             self.assertEqual(r2["attempt_index"], 2)

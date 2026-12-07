@@ -62,6 +62,9 @@ class OpenCodeAdapter(EnvironmentAdapter):
         """
         Detects OpenCode by checking for opencode.json or .opencode/ directory.
         """
+        explicit_host = os.environ.get("LCS_ACTIVE_HOST", "").strip().lower()
+        if explicit_host:
+            return explicit_host == "opencode"
         real_ws = os.path.realpath(workspace_root) if workspace_root else self.workspace_root
         return (
             os.path.isfile(os.path.join(real_ws, "opencode.json"))

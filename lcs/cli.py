@@ -1033,6 +1033,10 @@ def cmd_call_me_plan(ctx: LCSContext, args: argparse.Namespace) -> int:
         return 1
 
     inputs: Dict[str, Any] = {}
+    host_arg = getattr(args, "host", None)
+    if host_arg:
+        os.environ["LCS_ACTIVE_HOST"] = host_arg
+        inputs["active_host"] = host_arg
     hd_path = getattr(args, "host_decision", None)
     if hd_path:
         try:
@@ -1154,7 +1158,8 @@ def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
         run_id=run_id,
         expected_files=expected_files,
         verification_commands=verification_cmds,
-        workspace_root=workspace
+        workspace_root=workspace,
+        verification_only=bool(getattr(args, "verification_only", False)),
     )
 
     if getattr(args, "raw_json", False):
@@ -1718,6 +1723,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_plan.add_argument("task", help="Natural language task description")
     sub_plan.add_argument("--session-id", help="Optional persistent session identifier")
     sub_plan.add_argument("--workspace", help="Target workspace root directory")
+    sub_plan.add_argument("--host", choices=["antigravity", "claude_code", "opencode", "codex", "generic"], help="Explicit calling host environment")
     sub_plan.add_argument("--host-decision", help="Path to structured host reasoning JSON decision")
     sub_plan.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_plan.set_defaults(func=cmd_call_me_plan)
@@ -1737,6 +1743,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
         sub_plan_alias.add_argument("task", help="Natural language task description")
         sub_plan_alias.add_argument("--session-id", help="Optional persistent session identifier")
         sub_plan_alias.add_argument("--workspace", help="Target workspace root directory")
+        sub_plan_alias.add_argument("--host", choices=["antigravity", "claude_code", "opencode", "codex", "generic"], help="Explicit calling host environment")
         sub_plan_alias.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
         sub_plan_alias.set_defaults(func=cmd_call_me_plan)
 
@@ -1747,6 +1754,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_verify.add_argument("--files", nargs="*", help="List of expected physical deliverable files")
     sub_verify.add_argument("--commands", nargs="*", help="List of automated verification commands to execute")
     sub_verify.add_argument("--inspect", action="store_true", help="Retrieve previously persisted verification receipt by run ID")
+    sub_verify.add_argument("--verification-only", action="store_true", help="Verify deliverables only for an explicitly declared verification-only workflow")
     sub_verify.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_verify.set_defaults(func=cmd_call_me_verify)
 
@@ -1772,6 +1780,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_verify_alias.add_argument("--files", nargs="*", help="List of expected physical deliverable files")
     sub_verify_alias.add_argument("--commands", nargs="*", help="List of automated verification commands to execute")
     sub_verify_alias.add_argument("--inspect", action="store_true", help="Retrieve previously persisted verification receipt by run ID")
+    sub_verify_alias.add_argument("--verification-only", action="store_true", help="Verify deliverables only for an explicitly declared verification-only workflow")
     sub_verify_alias.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_verify_alias.set_defaults(func=cmd_call_me_verify)
 
@@ -1851,10 +1860,27 @@ def _dispatch_cli(prog: str, argv: Optional[List[str]] = None) -> int:
 
     ws_root = getattr(parsed_args, "workspace", None)
     root_arg = parsed_args.root
-    if not root_arg and ws_root:
-        if os.path.exists(os.path.join(ws_root, "lcs.db")):
+    candidate_ws = ws_root or os.getcwd()
+    root_level_db = os.path.join(candidate_ws, "lcs.db")
+    dot_lcs_db = os.path.join(candidate_ws, ".lcs", "lcs.db")
+
+    if not root_arg and ws_root and os.path.exists(root_level_db) and os.path.exists(dot_lcs_db):
+        print(
+            f"Error: Conflicting LCS state databases detected in workspace '{candidate_ws}': "
+            f"both '{root_level_db}' and '{dot_lcs_db}' exist. Pass --root explicitly to select the authoritative state directory.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if root_arg:
+        if os.path.isdir(os.path.join(root_arg, ".lcs")) and not os.path.exists(os.path.join(root_arg, "lcs.db")):
+            root_arg = os.path.join(root_arg, ".lcs")
+    elif ws_root:
+        if os.path.exists(os.path.join(ws_root, ".lcs", "lcs.db")):
+            root_arg = os.path.join(ws_root, ".lcs")
+        elif os.path.exists(os.path.join(ws_root, "lcs.db")):
             root_arg = ws_root
-        elif os.path.exists(os.path.join(ws_root, ".lcs", "lcs.db")):
+        elif os.path.isdir(os.path.join(ws_root, ".lcs")):
             root_arg = os.path.join(ws_root, ".lcs")
     cfg = LCSConfig.resolve(root_override=root_arg, workspace_root=ws_root)
     with LCSContext(config=cfg, auto_migrate=True) as ctx:
@@ -1870,6 +1896,7 @@ def main_call_me(argv: Optional[List[str]] = None) -> int:
         "status", "discover", "search", "inspect", "explain", "profile",
         "match", "params", "plan", "approve", "audit-log", "skill",
         "execute", "run", "serve-mcp", "dashboard", "call-me", "call-me-plan",
+        "call-me-reconcile", "call-me-record-step",
         "call-me-verify", "verify", "install-command", "uninstall-command",
         "inventory", "setup"
     }

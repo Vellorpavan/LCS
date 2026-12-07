@@ -52,17 +52,17 @@ When the user invokes `/call-me <objective>`, execute the full closed-loop multi
 ## Orchestration Protocol
 
 ### Phase 1: Request Structured Plan (Candidate Discovery & Host-Assisted Reasoning)
-1. Obtain candidate capabilities and initial decomposition from Call Me:
+1. Obtain candidate capabilities and initial decomposition from Call Me (passing `--host antigravity`):
 ```bash
-command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --workspace "<workspace_root>" --format-json || python3 -m lcs.cli call-me-plan "$*" --workspace "<workspace_root>" --format-json
+command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --workspace "<workspace_root>" --host antigravity --format-json || python3 -m lcs.cli call-me-plan "$*" --workspace "<workspace_root>" --host antigravity --format-json
 ```
 2. Evaluate the returned `semantic_reasoning` (`requirements`, `selections`, `rejected_candidates`, `gaps`) and `acquisition_report`.
    - If `acquisition_report.status == "APPROVAL_REQUIRED"`, present the candidate `package_spec` and `source_url` to the user for explicit approval before resuming.
-   - If you refine capability selections, concrete deliverables, verification commands, or `shared_interfaces` (e.g. `provider` -> `consumers` API schemas), write a structured `host_decision.json` and persist the authoritative plan via `--host-decision`:
+   - If `status == "PLAN_BLOCKED"` or you refine capability selections, concrete deliverables, verification commands, or `shared_interfaces`, write a structured `host_decision.json` with non-empty `selected_capabilities` and persist the authoritative `PLAN_READY` plan via `--host-decision` **before** any implementation begins (never persist an empty or retroactive plan after coding):
 ```bash
-command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --workspace "<workspace_root>" --host-decision "<host_decision.json>" --format-json || python3 -m lcs.cli call-me-plan "$*" --workspace "<workspace_root>" --host-decision "<host_decision.json>" --format-json
+command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --workspace "<workspace_root>" --host antigravity --host-decision "<host_decision.json>" --format-json || python3 -m lcs.cli call-me-plan "$*" --workspace "<workspace_root>" --host antigravity --host-decision "<host_decision.json>" --format-json
 ```
-3. Extract and preserve:
+3. Extract and preserve from the `PLAN_READY` response (`total_steps > 0`):
    - `request_id`: Authoritative run identifier.
    - `workspace_root`: Authorized workspace directory.
    - `execution_waves`: Ordered topological stages `[[step_id, ...], ...]`.
@@ -70,7 +70,7 @@ command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --workspace "<workspace_
    - `project_contract`: Shared contract metadata (`contract_id`, `version`, `components`, `interfaces`).
    - `steps`: Step specs with `capability_urn`, `role`, `agent_id`, `paired_skills`, `instructions`, `expected_deliverables`, and `verification_criteria`.
 
-If planning fails or returns an error, stop immediately and report the failure.
+If planning returns `PLAN_BLOCKED` or an error, stop immediately and report the unresolved capability gap or blocker. Do NOT directly implement the objective as an undocumented substitute for specialist orchestration.
 
 ### Phase 2: Closed-Loop Execution by Waves (Hydrated Dispatch, Sync & Reconciliation)
 Iterate through each wave in `execution_waves` sequentially:
@@ -88,7 +88,7 @@ Iterate through each wave in `execution_waves` sequentially:
          - Any artifacts or context produced by preceding waves
      - Record the native `conversationId` and execution outcome on the authoritative step via `lcs call-me-record-step "<request_id>" --step-id "<step_id>" --role "<actual_role>" --invocation-id "<conversationId>" --instructions-supplied --instructions-applied --workspace "<workspace_root>" --format-json` (appending retries/repairs without overwriting history).
    - When native agent dispatch is unavailable:
-     - Execute the hydrated instructions directly within the coordinator turn, strictly confined to `workspace_root` and producing the declared deliverables.
+     - Report the limitation explicitly and use only an explicitly supported execution mode; never fabricate specialist `invocation_id` values or bypass `call-me-record-step`.
 2. **Bidirectional Shared-Contract Synchronization (`ProjectContractManager`)**:
    - Consumers needing an upstream API change must record `request_interface_change(...)`; providers must update the contract via `update_interface(...)` (which increments contract version and marks affected consumers `NEEDS_UPDATE`).
    - Before completing execution, check `get_stale_components()` on `.lcs/project_contract.json` and **redispatch every affected stale specialist** (including test and documentation consumers) with the updated contract, then record `mark_component_adapted(..., invocation_id=<conversationId>, adaptation_evidence={...}, require_evidence=True)`.
@@ -102,45 +102,48 @@ command -v lcs >/dev/null 2>&1 && lcs call-me-reconcile "<request_id>" --workspa
 ### Phase 3: Deliverable & Test Verification Gate (Current Authoritative Plan)
 Once all waves, contract adaptations, and any plan reconciliations complete, invoke LCS's closed-loop verification gate against the current authoritative plan:
 ```bash
-command -v lcs >/dev/null 2>&1 && lcs --root "<workspace_root>" call-me-verify "<request_id>" --workspace "<workspace_root>" --files <expected_files...> --commands "<verification_commands...>" --format-json || python3 -m lcs.cli --root "<workspace_root>" call-me-verify "<request_id>" --workspace "<workspace_root>" --files <expected_files...> --commands "<verification_commands...>" --format-json
+command -v lcs >/dev/null 2>&1 && lcs call-me-verify "<request_id>" --workspace "<workspace_root>" --files <expected_files...> --commands "<verification_commands...>" --format-json || python3 -m lcs.cli call-me-verify "<request_id>" --workspace "<workspace_root>" --files <expected_files...> --commands "<verification_commands...>" --format-json
 ```
 The verification gate strictly enforces:
 - Path confinement (rejects directory traversal `..`, sibling prefix collisions, symlink escapes, and NTFS ADS streams).
 - Physical file existence and non-emptiness (>0 bytes) with cryptographic SHA-256 digests (`artifact_verified`).
 - Automated functional test command execution exiting with code 0 under authorized test binaries (`functional_verified`).
-- Objective-level fulfillment (`objective_fulfilled: true`, `fulfillment_status: "FULFILLED"`), rejecting weaker fallback substitutes, obsolete plan-revision receipts, and skipped mandatory tests.
+- Mandatory specialist orchestration completion (`orchestration_verified: true`) across all planned DAG steps at the current `plan_revision` and `contract_version`.
+- Objective-level fulfillment (`objective_fulfilled: true`, `fulfillment_status: "FULFILLED"`), rejecting weaker fallback substitutes, obsolete plan-revision receipts, unrecorded/placeholder specialist steps, and skipped mandatory tests.
 - Zero stale (`NEEDS_UPDATE`) contract components in `.lcs/project_contract.json`.
 
 ### Phase 4: Truthful Outcome Reporting & Receipt Inspection
-- If verification passes (`is_verified: true`, `objective_fulfilled: true`, `is_stale: false`), report SUCCESS with the run ID, `cas_receipt_digest`, verified files, and test results.
-- Persisted receipts must be auditable from a separate process via `lcs --root "<workspace_root>" call-me-verify "<request_id>" --workspace "<workspace_root>" --inspect --format-json` (returns nonzero if `is_stale: true`, `currently_valid: false`, or superseded by a newer plan revision).
-- If verification fails or is stale, report FAILURE with diagnostic evidence. Never report SUCCEEDED when verification has failed, deliverables drifted, or deliverables are missing.
+- If verification passes (`is_verified: true`, `orchestration_verified: true`, `objective_fulfilled: true`, `is_stale: false`), report SUCCESS with the run ID, `cas_receipt_digest`, verified files, specialist execution records, and test results.
+- Persisted receipts must be auditable from a separate process via `lcs call-me-verify "<request_id>" --workspace "<workspace_root>" --inspect --format-json` (returns nonzero if `is_stale: true`, `currently_valid: false`, or superseded by a newer plan revision).
+- If verification fails or is stale, report FAILURE with diagnostic evidence. Never report SUCCEEDED when verification has failed, specialist execution is missing, deliverables drifted, or deliverables are missing.
 """
 
     CLAUDE_CODE_COMMAND_TEMPLATE = """<!-- LCS-MANAGED-COMMAND-ARTIFACT -->
 # /call-me — Call Me Capability Orchestration
 
 When the user invokes `/call-me <objective>`:
-1. Generate the structured Call Me plan (optionally with `--host-decision <path>`):
-   `command -v lcs >/dev/null 2>&1 && lcs call-me-plan "<task>" --format-json || python3 -m lcs.cli call-me-plan "<task>" --format-json`
-2. Parse `execution_waves`, hydrated instructions, and `.lcs/project_contract.json` interfaces from the plan.
-3. Execute each wave under authorized workspace boundaries, synchronizing any contract changes and reconciling legitimate deliverable updates via `call-me-reconcile`.
-4. Verify deliverables and test results against the current authoritative plan:
+1. Discover and assess relevant capabilities by requesting the structured Call Me plan (`--host claude_code`):
+   `command -v lcs >/dev/null 2>&1 && lcs call-me-plan "<task>" --workspace "<workspace_root>" --host claude_code --format-json || python3 -m lcs.cli call-me-plan "<task>" --workspace "<workspace_root>" --host claude_code --format-json`
+2. Resolve any required capability gaps through authorized mechanisms or refine selections in `host_decision.json` and persist the authoritative `PLAN_READY` plan (`total_steps > 0`) **before** any implementation begins. Do not directly implement the objective as an undocumented substitute.
+3. Hydrate skill instructions (`lcs hydrate <capability_urn>`) and delegate planned waves via supported native specialist mechanisms (or report the limitation explicitly if native delegation is unavailable), recording every step outcome via `lcs call-me-record-step`.
+4. Synchronize affected components (`.lcs/project_contract.json`) and reconcile legitimate deliverable updates via `lcs call-me-reconcile`.
+5. Execute mandatory verification against the current authoritative plan:
    `command -v lcs >/dev/null 2>&1 && lcs call-me-verify "<request_id>" --workspace "<workspace_root>" --files <files> --commands "<commands>" --format-json || python3 -m lcs.cli call-me-verify "<request_id>" --workspace "<workspace_root>" --files <files> --commands "<commands>" --format-json`
-5. Report verified deliverables to user (and inspect via `--inspect --format-json`). Never report success if verification fails.
+6. Report overall fulfillment only when `is_verified: true`, `orchestration_verified: true`, `objective_fulfilled: true`, and `--inspect --format-json` passes. Never report success if verification or specialist orchestration fails.
 """
 
     OPENCODE_COMMAND_TEMPLATE = """<!-- LCS-MANAGED-COMMAND-ARTIFACT -->
 # /call-me — Call Me Capability Entry Point
 
 When the user invokes `/call-me <objective>`:
-1. Generate the structured Call Me plan (optionally with `--host-decision <path>`):
-   `command -v lcs >/dev/null 2>&1 && lcs call-me-plan "<task>" --format-json || python3 -m lcs.cli call-me-plan "<task>" --format-json`
-2. Parse `execution_waves`, hydrated instructions, and `.lcs/project_contract.json` interfaces from the plan.
-3. Execute each wave under authorized workspace boundaries, synchronizing any contract changes and reconciling legitimate deliverable updates via `call-me-reconcile`.
-4. Verify deliverables and test results against the current authoritative plan:
+1. Discover and assess relevant capabilities by requesting the structured Call Me plan (`--host opencode`):
+   `command -v lcs >/dev/null 2>&1 && lcs call-me-plan "<task>" --workspace "<workspace_root>" --host opencode --format-json || python3 -m lcs.cli call-me-plan "<task>" --workspace "<workspace_root>" --host opencode --format-json`
+2. Resolve any required capability gaps through authorized mechanisms or refine selections in `host_decision.json` and persist the authoritative `PLAN_READY` plan (`total_steps > 0`) **before** any implementation begins. Do not directly implement the objective as an undocumented substitute.
+3. Hydrate skill instructions (`lcs hydrate <capability_urn>`) and delegate planned waves via supported native specialist mechanisms (or report the limitation explicitly if native delegation is unavailable), recording every step outcome via `lcs call-me-record-step`.
+4. Synchronize affected components (`.lcs/project_contract.json`) and reconcile legitimate deliverable updates via `lcs call-me-reconcile`.
+5. Execute mandatory verification against the current authoritative plan:
    `command -v lcs >/dev/null 2>&1 && lcs call-me-verify "<request_id>" --workspace "<workspace_root>" --files <files> --commands "<commands>" --format-json || python3 -m lcs.cli call-me-verify "<request_id>" --workspace "<workspace_root>" --files <files> --commands "<commands>" --format-json`
-5. Report verified deliverables to user (and inspect via `--inspect --format-json`). Never report success if verification fails.
+6. Report overall fulfillment only when `is_verified: true`, `orchestration_verified: true`, `objective_fulfilled: true`, and `--inspect --format-json` passes. Never report success if verification or specialist orchestration fails.
 """
 
     @classmethod

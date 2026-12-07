@@ -187,7 +187,8 @@ class CallMeInterface:
         run_id: str,
         expected_files: Optional[List[Any]] = None,
         verification_commands: Optional[List[Any]] = None,
-        workspace_root: Optional[str] = None
+        workspace_root: Optional[str] = None,
+        verification_only: bool = False,
     ) -> Dict[str, Any]:
         """
         Verifies real physical deliverables and tests against the authorized workspace,
@@ -342,14 +343,18 @@ class CallMeInterface:
                 )
 
         # Check ProjectContractManager for any stale (NEEDS_UPDATE) components
+        sync_verified = True
+        contract_ver_current = None
         contract_file = os.path.join(actual_ws, ".lcs", "project_contract.json")
         if os.path.isfile(contract_file):
             try:
                 from ..sync.contract import ProjectContractManager
                 c_mgr = ProjectContractManager(actual_ws)
+                contract_ver_current = c_mgr.version
                 stale_comps = c_mgr.get_stale_components()
                 if stale_comps:
                     stale_names = [sc.get("name") for sc in stale_comps]
+                    sync_verified = False
                     res.is_verified = False
                     res.state = VerificationState.FAILED
                     res.add_evidence(
@@ -380,6 +385,7 @@ class CallMeInterface:
                             and comp.get("last_adaptation_invocation_id") not in recorded_inv_ids
                         ]
                         if unmatched_adaptations:
+                            sync_verified = False
                             res.is_verified = False
                             res.state = VerificationState.FAILED
                             res.add_evidence(
@@ -391,14 +397,112 @@ class CallMeInterface:
             except Exception:
                 pass
 
+        # Separate Orchestration Completion Gate from Deliverable Verification
+        is_explicit_verification_only = bool(
+            verification_only
+            and (not planned_run or bool((planned_run.get("plan") or {}).get("verification_only")))
+        )
+        orchestration_verified = True
+        orchestration_failures: List[str] = []
+        if not is_explicit_verification_only:
+            if not planned_run:
+                orchestration_verified = False
+                orchestration_failures.append(f"No authoritative planned run registered for '{run_id}'.")
+            else:
+                p_obj = planned_run.get("plan") or {}
+                p_steps = p_obj.get("steps") or []
+                p_rev = len(p_obj.get("plan_revisions") or [])
+                p_created_raw = p_obj.get("created_at") or planned_run.get("created_at")
+                exec_hist = p_obj.get("step_execution_history") or {}
+                exec_recs = p_obj.get("step_execution_records") or {}
+
+                if p_obj.get("status") == "PLAN_BLOCKED" or not p_steps:
+                    orchestration_verified = False
+                    orchestration_failures.append("Authoritative plan has zero execution steps or is PLAN_BLOCKED.")
+                else:
+                    import datetime as _dt
+                    p_created_dt = None
+                    if p_created_raw:
+                        try:
+                            p_created_dt = _dt.datetime.fromisoformat(str(p_created_raw).replace("Z", "+00:00"))
+                        except Exception:
+                            p_created_dt = None
+
+                    succeeded_steps_at_rev = set()
+                    for st in p_steps:
+                        if not isinstance(st, dict):
+                            continue
+                        sid = st.get("step_id")
+                        hist_list = exec_hist.get(sid) if isinstance(exec_hist.get(sid), list) else []
+                        rec = hist_list[-1] if hist_list else exec_recs.get(sid)
+                        if not isinstance(rec, dict):
+                            orchestration_failures.append(f"Step '{sid}' has no recorded execution evidence.")
+                            continue
+                        if rec.get("outcome") not in ("SUCCEEDED", "ADAPTED"):
+                            orchestration_failures.append(f"Step '{sid}' did not succeed (outcome={rec.get('outcome')}).")
+                            continue
+                        if rec.get("plan_revision", 0) != p_rev:
+                            orchestration_failures.append(
+                                f"Step '{sid}' execution record is at stale plan_revision={rec.get('plan_revision')} (expected {p_rev})."
+                            )
+                            continue
+                        inv_id = str(rec.get("invocation_id") or "").strip()
+                        if not inv_id or len(inv_id) < 4 or inv_id.lower() in {"placeholder", "fake", "dummy", "none", "null", "n/a", "todo", "tbd", "unknown", "mock", "mock-id"}:
+                            orchestration_failures.append(f"Step '{sid}' has invalid invocation_id '{inv_id}'.")
+                            continue
+                        if not (rec.get("instructions_hydrated") and rec.get("instructions_supplied")):
+                            orchestration_failures.append(f"Step '{sid}' lacks hydrated/supplied instruction evidence.")
+                            continue
+                        if p_created_dt is not None and rec.get("recorded_at"):
+                            try:
+                                rec_dt = _dt.datetime.fromisoformat(str(rec.get("recorded_at")).replace("Z", "+00:00"))
+                                if rec_dt < p_created_dt:
+                                    orchestration_failures.append(f"Step '{sid}' execution record predates authoritative plan creation.")
+                                    continue
+                            except Exception:
+                                pass
+                        succeeded_steps_at_rev.add(sid)
+
+                    for edge in p_obj.get("dag_edges") or []:
+                        if isinstance(edge, (list, tuple)) and len(edge) >= 2:
+                            from_s, to_s = edge[0], edge[1]
+                            if to_s in succeeded_steps_at_rev and from_s not in succeeded_steps_at_rev:
+                                orchestration_failures.append(f"Dependency violation: '{to_s}' completed without '{from_s}' at plan_revision={p_rev}.")
+
+                if orchestration_failures:
+                    orchestration_verified = False
+                    res.is_verified = False
+                    res.state = VerificationState.FAILED
+                    res.add_evidence(
+                        EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                        "Authoritative specialist orchestration completion check",
+                        False,
+                        details="; ".join(orchestration_failures),
+                    )
+                else:
+                    res.add_evidence(
+                        EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                        "Authoritative specialist orchestration completion check",
+                        True,
+                        details=f"All {len(p_steps)} planned steps verified with recorded host-reported execution evidence at plan_revision={p_rev}.",
+                    )
+
+        orchestration_status = (
+            "NOT_APPLICABLE" if is_explicit_verification_only
+            else ("VERIFIED" if orchestration_verified else "FAILED")
+        )
+
         gate_meta = getattr(res, "metadata", {}) or {}
         artifact_verified = bool(gate_meta.get("artifact_verified", res.is_verified))
+        command_results = list(gate_meta.get("command_results", []))
+        has_passing_cmd = bool(command_results) and all(
+            bool(cr.get("passed")) and int(cr.get("exit_code", 1)) == 0 for cr in command_results
+        )
         functional_verified = bool(
             gate_meta.get("functional_verified", False)
             and (not require_tests_pass or bool(verification_commands))
-            and res.is_verified
+            and (not verification_commands or has_passing_cmd)
         )
-        command_results = list(gate_meta.get("command_results", []))
 
         # Objective-level fulfillment: distinguish artifact/test pass from silent weaker substitute/fallback
         # or skipped mandatory runtime tests
@@ -421,10 +525,14 @@ class CallMeInterface:
         if verification_commands and not has_passing_cmd:
             functional_verified = False
 
+        deliverable_verified = bool(
+            artifact_verified and (not require_tests_pass or functional_verified)
+        )
         objective_fulfilled = bool(
             res.is_verified
-            and artifact_verified
-            and (not require_tests_pass or functional_verified)
+            and deliverable_verified
+            and orchestration_verified
+            and sync_verified
             and not substitute_detected
             and not skipped_test_detected
         )
@@ -483,8 +591,12 @@ class CallMeInterface:
             "run_id": run_id,
             "is_verified": res.is_verified,
             "verification_state": res.state.value if hasattr(res.state, "value") else str(res.state),
+            "deliverable_verified": deliverable_verified,
             "artifact_verified": artifact_verified,
             "functional_verified": functional_verified,
+            "orchestration_verified": orchestration_verified,
+            "orchestration_status": orchestration_status,
+            "sync_verified": sync_verified,
             "objective_fulfilled": objective_fulfilled,
             "fulfillment_status": fulfillment_status,
             "substitute_reason": substitute_reason,

@@ -1015,8 +1015,24 @@ class LCSCoreBridge:
 
         require_tests_pass = bool(default_cmds) or requires_functional_tests or requires_browser_tests
 
+        verification_only = bool(
+            (initial_inputs or {}).get("verification_only")
+            or (isinstance(host_decision, dict) and host_decision.get("verification_only"))
+        )
+        has_validation_errors = bool(reasoning_res and getattr(reasoning_res, "validation_errors", None))
+        is_blocked_plan = (not verification_only) and (not steps or not waves or (has_validation_errors and not steps))
+        plan_status = "PLAN_BLOCKED" if is_blocked_plan else "PLAN_READY"
+        blocked_reason = None
+        if is_blocked_plan:
+            errs = list(getattr(reasoning_res, "validation_errors", []) or []) if reasoning_res else []
+            blocked_reason = errs[0] if errs else "No valid executable capabilities or DAG steps resolved for objective."
+
+        import datetime as _dt
         plan_packet = {
-            "status": "PLAN_READY",
+            "status": plan_status,
+            "blocked_reason": blocked_reason,
+            "verification_only": verification_only,
+            "created_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             "request_id": request.request_id,
             "objective": request.original_instruction,
             "workspace_root": os.path.abspath(workspace_root or os.getcwd()),
@@ -1142,6 +1158,10 @@ class LCSCoreBridge:
             return plan_packet
         except Exception:
             plan_packet["project_contract"] = None
+
+        if is_blocked_plan:
+            plan_packet["project_contract"] = None
+            return plan_packet
 
         # Persist authentic planned run to prevent fabricated run IDs
         try:
@@ -1353,8 +1373,24 @@ class LCSCoreBridge:
         from ..sync.contract import ProjectContractManager
         import datetime
 
-        if not invocation_id or not str(invocation_id).strip():
-            return {"status": "EXECUTION_RECORD_REJECTED", "error": "invocation_id is required."}
+        inv_clean = str(invocation_id or "").strip()
+        inv_lower = inv_clean.lower()
+        _INVALID_INV_TOKENS = {
+            "placeholder", "fake", "dummy", "none", "null", "n/a", "na",
+            "todo", "tbd", "unknown", "mock", "mock-id", "fabricated",
+        }
+        if not inv_clean or len(inv_clean) < 4 or inv_lower in _INVALID_INV_TOKENS or inv_lower.startswith("placeholder"):
+            return {
+                "status": "EXECUTION_RECORD_REJECTED",
+                "error": f"Invalid or placeholder invocation_id '{invocation_id}' rejected.",
+            }
+
+        outcome_norm = str(outcome or "SUCCEEDED").strip().upper()
+        if outcome_norm not in ("SUCCEEDED", "FAILED", "SKIPPED", "ADAPTED"):
+            return {
+                "status": "EXECUTION_RECORD_REJECTED",
+                "error": f"Unsupported execution outcome '{outcome}'. Must be SUCCEEDED, FAILED, SKIPPED, or ADAPTED.",
+            }
 
         planned = VerificationAuditStore.get_planned_run(self.ctx.conn, run_id) if hasattr(self.ctx, "conn") and self.ctx.conn else None
         if not planned:
@@ -1384,6 +1420,34 @@ class LCSCoreBridge:
             }
 
         plan_revision = len(plan_dict.get("plan_revisions") or [])
+        exec_history = dict(plan_dict.get("step_execution_history") or {})
+        exec_records = dict(plan_dict.get("step_execution_records") or {})
+
+        # Enforce dependency completion before recording a dependent step as SUCCEEDED
+        if outcome_norm in ("SUCCEEDED", "ADAPTED"):
+            for edge in plan_dict.get("dag_edges") or []:
+                if isinstance(edge, (list, tuple)) and len(edge) >= 2 and edge[1] == step_id:
+                    pred_id = edge[0]
+                    pred_hist = exec_history.get(pred_id) or []
+                    pred_ok = any(
+                        isinstance(r, dict)
+                        and r.get("outcome") in ("SUCCEEDED", "ADAPTED")
+                        and r.get("plan_revision", 0) == plan_revision
+                        for r in pred_hist
+                    )
+                    if not pred_ok:
+                        pred_rec = exec_records.get(pred_id)
+                        pred_ok = bool(
+                            isinstance(pred_rec, dict)
+                            and pred_rec.get("outcome") in ("SUCCEEDED", "ADAPTED")
+                            and pred_rec.get("plan_revision", 0) == plan_revision
+                        )
+                    if not pred_ok:
+                        return {
+                            "status": "EXECUTION_RECORD_REJECTED",
+                            "error": f"Dependency violation: predecessor step '{pred_id}' has not completed at plan_revision {plan_revision}.",
+                        }
+
         contract_version = None
         if os.path.isfile(os.path.join(actual_ws, ".lcs", "project_contract.json")):
             try:
@@ -1391,25 +1455,25 @@ class LCSCoreBridge:
             except Exception:
                 pass
 
-        exec_history = dict(plan_dict.get("step_execution_history") or {})
         step_hist = list(exec_history.get(step_id) or [])
         attempt_index = len(step_hist) + 1
 
-        exec_records = dict(plan_dict.get("step_execution_records") or {})
         record = {
             "attempt_index": attempt_index,
             "attempt_phase": attempt_phase,
-            "outcome": outcome,
+            "outcome": outcome_norm,
+            "evidence_provenance": "host_reported",
             "plan_revision": plan_revision,
             "contract_version": contract_version,
             "step_id": step_id,
+            "capability_urn": target_step.get("capability_urn"),
             "planned_role": planned_role,
             "planned_agent_id": planned_agent_id,
             "planned_agent_source": target_step.get("agent_source"),
             "is_dynamic_planned_role": is_dynamic_planned,
             "actual_role": actual_role,
             "actual_agent_id": actual_agent_id,
-            "invocation_id": str(invocation_id).strip(),
+            "invocation_id": inv_clean,
             "substituted": substituted,
             "substitution_reason": substitution_reason.strip() if substitution_reason else None,
             "instructions_indexed": bool(target_step.get("instructions")),

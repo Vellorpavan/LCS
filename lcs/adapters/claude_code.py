@@ -69,6 +69,9 @@ class ClaudeCodeAdapter(EnvironmentAdapter):
         - CLAUDE.md file in workspace
         - CLAUDE_CODE_ENTRYPOINT environment variable
         """
+        explicit_host = os.environ.get("LCS_ACTIVE_HOST", "").strip().lower()
+        if explicit_host:
+            return explicit_host == "claude_code"
         real_ws = os.path.realpath(workspace_root) if workspace_root else self.workspace_root
         return (
             os.path.isdir(os.path.join(real_ws, ".claude"))

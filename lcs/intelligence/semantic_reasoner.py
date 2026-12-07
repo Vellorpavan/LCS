@@ -704,7 +704,9 @@ class SemanticReasoner:
 
         raw_selected = host_decision.get("selected_capabilities")
         if raw_selected is None:
-            raw_selected = host_decision.get("selected_skills", [])
+            raw_selected = host_decision.get("selected_skills")
+        if raw_selected is None:
+            raw_selected = host_decision.get("selections", [])
         for item in raw_selected:
             raw_urn = item.get("urn", "")
             rec = by_urn.get(raw_urn) or by_name.get(raw_urn.lower())
@@ -800,6 +802,11 @@ class SemanticReasoner:
                     )
                 )
 
+        if not selections and not host_decision.get("verification_only"):
+            validation_errors.append(
+                "Host decision produced zero valid capability selections; authoritative orchestration requires at least one verified capability."
+            )
+
         return SemanticReasoningResult(
             objective=objective,
             reasoning_mode="host_assisted",
@@ -858,8 +865,13 @@ class SemanticReasoner:
         all_records = inventory.list_all() if hasattr(inventory, "list_all") else []
         agent_records = [r for r in all_records if getattr(r, "resource_type", None) == ResourceType.AGENT]
 
-        # Pre-compute whole-objective search once (prevents modifier-clause splitting from losing context)
-        obj_matches = inventory.search(objective, limit=12) if hasattr(inventory, "search") else []
+        # Pre-compute whole-objective search once (filter incompatible hosts BEFORE truncating to top 12)
+        raw_obj_matches = inventory.search(objective, limit=40) if hasattr(inventory, "search") else []
+        obj_matches = [
+            om for om in raw_obj_matches
+            if not om.urn.endswith((":call-me", ":call_me"))
+            and (not is_compatible_fn or is_compatible_fn(om.urn, active_host))
+        ][:12]
         obj_tokens = _extract_keywords(objective)
         obj_exp: Set[str] = set()
         for t in obj_tokens:
@@ -870,8 +882,7 @@ class SemanticReasoner:
 
         obj_scores: Dict[str, float] = {}
         for om in obj_matches:
-            if not om.urn.endswith((":call-me", ":call_me")):
-                obj_scores[om.urn] = HybridSemanticRetriever.score_record(om, objective.lower(), obj_tokens, obj_exp, set())
+            obj_scores[om.urn] = HybridSemanticRetriever.score_record(om, objective.lower(), obj_tokens, obj_exp, set())
 
         selected_by_urn: Dict[str, CapabilitySelection] = {}
         rejected: List[Dict[str, str]] = []
@@ -903,7 +914,10 @@ class SemanticReasoner:
             if len(strong_from_obj) >= 2 or not hasattr(inventory, "search"):
                 merged = list(obj_matches)
             else:
-                req_matches = inventory.search(req.text, limit=6)
+                req_matches = [
+                    rm for rm in inventory.search(req.text, limit=18)
+                    if not is_compatible_fn or is_compatible_fn(rm.urn, active_host)
+                ][:6]
                 merged = list(obj_matches)
                 seen_m = {m.urn for m in merged}
                 for rm in req_matches:
@@ -911,8 +925,8 @@ class SemanticReasoner:
                         merged.append(rm)
                         seen_m.add(rm.urn)
                 if req_wants_testing:
-                    for tm in inventory.search("test", limit=6):
-                        if tm.urn not in seen_m:
+                    for tm in inventory.search("test", limit=12):
+                        if (not is_compatible_fn or is_compatible_fn(tm.urn, active_host)) and tm.urn not in seen_m:
                             merged.append(tm)
                             seen_m.add(tm.urn)
 
@@ -1050,6 +1064,60 @@ class SemanticReasoner:
                     verification_commands=cmds,
                     relevance_score=sc,
                 )
+
+        # Starter & core engineering capability fallback for software objectives when lexical retrieval missed them
+        obj_l = objective.lower()
+        sw_markers = ("cli", "command-line", "python", "app", "application", "service", "api", "script", "module", "package", "manager", "tracker", "storage", "json", "database", "server")
+        is_sw_obj = any(w in obj_l for w in sw_markers)
+        if is_sw_obj:
+            by_name_compat = {}
+            for r in all_records:
+                if getattr(r, "resource_type", None) == ResourceType.AGENT:
+                    continue
+                if is_compatible_fn and not is_compatible_fn(r.urn, active_host):
+                    continue
+                rn = r.name.lower()
+                # Prefer system starter skills or host-native skills
+                if rn not in by_name_compat or r.urn.startswith("urn:lcs:skill:system:"):
+                    by_name_compat[rn] = r
+
+            starter_targets = []
+            if any(w in obj_l for w in ("cli", "command-line", "python", "app", "application", "service", "api", "manager", "tracker", "script", "storage")):
+                starter_targets.extend(["python-scaffold", "python-patterns", "app-assembly"])
+            if obj_wants_testing:
+                starter_targets.extend(["test-runner", "python-testing"])
+            if any(w in obj_l for w in ("readme", "documentation", "docs", "installation", "usage")):
+                starter_targets.append("document-generate")
+
+            for tname in starter_targets:
+                rec = by_name_compat.get(tname)
+                if not rec or rec.urn in selected_by_urn or any(s.name.lower() == tname for s in selected_by_urn.values()):
+                    continue
+                cov_reqs = [
+                    r for r in requirements
+                    if (tname in ("test-runner", "python-testing") and any(w in r.text.lower() for w in ("test", "pytest", "unittest", "functional")))
+                    or (tname == "document-generate" and any(w in r.text.lower() for w in ("readme", "doc", "install", "usage")))
+                    or (tname in ("python-scaffold", "python-patterns", "app-assembly") and not any(w in r.text.lower() for w in ("test", "readme", "doc")))
+                ] or ([requirements[0]] if requirements else [])
+                req0 = cov_reqs[0] if cov_reqs else None
+                agent_rec = cls._match_existing_agent(rec, req0, agent_records, active_host)
+                delivs, cmds = cls._derive_deliverables_and_commands(rec.name, rec.description or "", cov_reqs)
+                selected_by_urn[rec.urn] = CapabilitySelection(
+                    urn=rec.urn,
+                    name=rec.name,
+                    resource_type=rec.resource_type.value if hasattr(rec.resource_type, "value") else str(rec.resource_type),
+                    covers_requirements=[r.id for r in cov_reqs],
+                    agent_urn=agent_rec.urn if agent_rec else None,
+                    agent_id=agent_rec.name if agent_rec else None,
+                    agent_source=getattr(getattr(agent_rec, "provenance", None), "source_path", None) if agent_rec else None,
+                    paired_skills=[rec.urn],
+                    justification=f"Core software-engineering capability match for '{tname}'",
+                    expected_deliverables=delivs,
+                    verification_commands=cmds,
+                    relevance_score=65.0,
+                )
+                covered_by_fallback = {r.id for r in cov_reqs}
+                gaps = [g for g in gaps if g.requirement_id not in covered_by_fallback]
 
         # Rank selections by whole-objective + requirement relevance score and enforce max_steps
         ranked_selections = sorted(selected_by_urn.values(), key=lambda s: s.relevance_score, reverse=True)[:max_steps]
