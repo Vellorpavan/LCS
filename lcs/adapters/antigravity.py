@@ -86,6 +86,7 @@ class AntigravityAdapter(EnvironmentAdapter):
 
         candidates = [
             (os.path.join(real_ws, ".agents", "skills"), "WORKSPACE", True),
+            (os.path.join(real_ws, ".agents", "agents"), "WORKSPACE", True),
             (os.path.join(real_ws, ".gemini", "skills"), "WORKSPACE", True),
             (os.path.join(home, ".gemini", "antigravity", "builtin", "skills"), "BUILTIN", False),
             (os.path.join(home, ".gemini", "antigravity"), "USER_GLOBAL", False),

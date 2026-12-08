@@ -356,3 +356,279 @@ class ProjectContractManager:
             c for c in self.contract["components"].values()
             if c.get("status") == "NEEDS_UPDATE"
         ]
+
+    _CONTRIBUTION_KINDS = frozenset({
+        "knowledge", "decision", "evidence", "error", "missing_expertise",
+    })
+    MAX_CONTRIBUTIONS_PER_ROLE = 20
+    MAX_REPLANS = 3
+
+    def publish_contribution(
+        self,
+        contributor_role: str,
+        invocation_id: str,
+        kind: str,
+        topic: str,
+        payload: Dict[str, Any],
+        affects_components: Optional[List[str]] = None,
+        target_roles: Optional[List[str]] = None,
+        run_id: Optional[str] = None,
+        plan_revision: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Publishes a structured collective-intelligence contribution (knowledge, decision,
+        evidence, error, or missing_expertise) and propagates staleness to affected components.
+        """
+        kind_l = (kind or "").strip().lower()
+        if kind_l not in self._CONTRIBUTION_KINDS:
+            raise ValueError(f"Unsupported contribution kind '{kind}'. Must be one of {sorted(self._CONTRIBUTION_KINDS)}.")
+        clean_topic = str(topic or "").strip()
+        if not clean_topic:
+            raise ValueError("Contribution topic cannot be empty.")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("Contribution payload must be a non-empty JSON object.")
+        clean_inv = (invocation_id or "").strip()
+        if not clean_inv or len(clean_inv) < 4 or clean_inv.lower() in self._PLACEHOLDER_INVOCATIONS:
+            raise ValueError(f"Invalid invocation_id '{invocation_id}' for collective contribution.")
+
+        board = self.contract.setdefault("collective_board", {"contributions": [], "replans": [], "deliveries": []})
+        contributions = board.setdefault("contributions", [])
+        role_count = sum(1 for c in contributions if c.get("contributor_role") == contributor_role)
+        if role_count >= self.MAX_CONTRIBUTIONS_PER_ROLE:
+            raise ValueError(f"Contribution cap ({self.MAX_CONTRIBUTIONS_PER_ROLE}) reached for role '{contributor_role}'.")
+
+        effective_run_id = (run_id or self.contract.get("authoritative_run_id") or "").strip() or None
+        entry = {
+            "contribution_id": f"ctb-{uuid.uuid4().hex[:10]}",
+            "contributor_role": contributor_role,
+            "invocation_id": clean_inv,
+            "kind": kind_l,
+            "topic": clean_topic,
+            "payload": payload,
+            "affects_components": list(affects_components or []),
+            "target_roles": list(target_roles or []),
+            "run_id": effective_run_id,
+            "plan_revision": plan_revision,
+            "contract_version": self.version,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        contributions.append(entry)
+
+        # Propagate staleness to affected components on errors or breaking decisions
+        if kind_l in ("error", "decision") and affects_components:
+            self.contract["version"] = self.version + 1
+            entry["contract_version"] = self.version
+            for cname in affects_components:
+                comp = self.contract.get("components", {}).get(cname)
+                if comp:
+                    comp["status"] = "NEEDS_UPDATE"
+                    comp["stale_reason"] = f"{kind_l.upper()} reported by {contributor_role}: {clean_topic}"
+
+        self.contract.setdefault("audit_trail", []).append({
+            "event": f"COLLECTIVE_{kind_l.upper()}",
+            "contribution_id": entry["contribution_id"],
+            "actor": contributor_role,
+            "invocation_id": clean_inv,
+            "topic": clean_topic,
+            "run_id": effective_run_id,
+            "plan_revision": plan_revision,
+            "contract_version": self.version,
+            "timestamp": entry["timestamp"],
+        })
+        self._save()
+        return entry
+
+    @staticmethod
+    def _extract_payload_strings(obj: Any) -> Set[str]:
+        """Extracts string tokens from a JSON payload for file/component matching."""
+        out: Set[str] = set()
+        if isinstance(obj, str):
+            val = obj.strip()
+            if val:
+                out.add(val)
+                out.add(os.path.basename(val))
+        elif isinstance(obj, dict):
+            for v in obj.values():
+                out |= ProjectContractManager._extract_payload_strings(v)
+        elif isinstance(obj, (list, tuple, set)):
+            for item in obj:
+                out |= ProjectContractManager._extract_payload_strings(item)
+        return out
+
+    def get_relevant_context(
+        self,
+        role: str,
+        invocation_id: Optional[str] = None,
+        record_delivery: bool = False,
+        run_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Returns only contributions relevant to `role` (targeted to `role`, affecting a
+        component owned by `role`, connected via authoritative DAG dependencies/interfaces,
+        referencing `role`'s deliverables, or active error / missing_expertise signals).
+        Optionally records delivery evidence in `collective_board.deliveries`.
+        """
+        board = self.contract.get("collective_board") or {}
+        components = self.contract.get("components") or {}
+        interfaces = self.contract.get("interfaces") or {}
+        active_run_id = (run_id or self.contract.get("authoritative_run_id") or "").strip() or None
+
+        owned_comps = {
+            name: comp for name, comp in components.items()
+            if comp.get("owner_role") == role
+        }
+        owned_components = set(owned_comps.keys())
+        owned_deps = {
+            dep for comp in owned_comps.values()
+            for dep in (comp.get("dependencies") or [])
+        }
+        owned_files = {
+            os.path.basename(str(f)) for comp in owned_comps.values()
+            for f in (comp.get("files") or []) if f
+        }
+        is_consumer_role = any(
+            kw in role.lower() or any(kw in cname.lower() for cname in owned_components)
+            for kw in ("readme", "doc", "packager", "assembly", "review", "test")
+        )
+
+        relevant: List[Dict[str, Any]] = []
+        for entry in board.get("contributions") or []:
+            entry_run = entry.get("run_id")
+            if active_run_id and entry_run and entry_run != active_run_id:
+                continue
+
+            targets = set(entry.get("target_roles") or [])
+            affects = set(entry.get("affects_components") or [])
+            contrib_role = entry.get("contributor_role")
+            contrib_comps = {
+                name: comp for name, comp in components.items()
+                if comp.get("owner_role") == contrib_role
+            }
+            contrib_names = set(contrib_comps.keys())
+            contrib_deps = {
+                dep for comp in contrib_comps.values()
+                for dep in (comp.get("dependencies") or [])
+            }
+
+            dep_matched = bool(contrib_names & owned_deps) or bool(owned_components & contrib_deps)
+            iface_matched = any(
+                iface.get("provider") in contrib_names
+                and bool(set(iface.get("consumers") or []) & owned_components)
+                for iface in interfaces.values()
+            )
+            payload_strs = self._extract_payload_strings(entry.get("payload"))
+            file_matched = bool(owned_files & payload_strs)
+            decision_consumer_matched = (
+                entry.get("kind") == "decision"
+                and not targets
+                and not affects
+                and contrib_role != role
+                and is_consumer_role
+            )
+
+            if (
+                role in targets
+                or bool(affects & owned_components)
+                or entry.get("kind") in ("error", "missing_expertise")
+                or dep_matched
+                or iface_matched
+                or file_matched
+                or decision_consumer_matched
+            ):
+                relevant.append(entry)
+
+        if relevant and (record_delivery or invocation_id):
+            deliveries = board.setdefault("deliveries", [])
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            clean_inv = (invocation_id or "").strip() or None
+            existing = {
+                (d.get("contribution_id"), d.get("role"), d.get("invocation_id"))
+                for d in deliveries if isinstance(d, dict)
+            }
+            added = False
+            for entry in relevant:
+                cid = entry.get("contribution_id")
+                key = (cid, role, clean_inv)
+                if cid and key not in existing:
+                    deliveries.append({
+                        "contribution_id": cid,
+                        "role": role,
+                        "invocation_id": clean_inv,
+                        "run_id": active_run_id,
+                        "contract_version": self.version,
+                        "acknowledged": bool(clean_inv),
+                        "timestamp": now_iso,
+                    })
+                    existing.add(key)
+                    added = True
+            if added:
+                self.contract["collective_board"] = board
+                self._save()
+
+        return relevant
+
+    def acknowledge_context(
+        self,
+        role: str,
+        invocation_id: str,
+        contribution_ids: Optional[List[str]] = None,
+        run_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Records explicit acknowledgment of delivered collective context by a specialist invocation."""
+        clean_inv = (invocation_id or "").strip()
+        if not clean_inv or len(clean_inv) < 4 or clean_inv.lower() in self._PLACEHOLDER_INVOCATIONS:
+            raise ValueError(f"Invalid invocation_id '{invocation_id}' for context acknowledgment.")
+        board = self.contract.setdefault("collective_board", {"contributions": [], "replans": [], "deliveries": []})
+        deliveries = board.setdefault("deliveries", [])
+        target_ids = set(contribution_ids or [])
+        if not target_ids:
+            target_ids = {c.get("contribution_id") for c in self.get_relevant_context(role, run_id=run_id) if c.get("contribution_id")}
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        active_run_id = (run_id or self.contract.get("authoritative_run_id") or "").strip() or None
+        acked = []
+        for cid in sorted(target_ids):
+            deliveries.append({
+                "contribution_id": cid,
+                "role": role,
+                "invocation_id": clean_inv,
+                "run_id": active_run_id,
+                "contract_version": self.version,
+                "acknowledged": True,
+                "timestamp": now_iso,
+            })
+            acked.append(cid)
+        self._save()
+        return {"role": role, "invocation_id": clean_inv, "acknowledged_ids": acked, "contract_version": self.version}
+
+    def record_bounded_replan(
+        self,
+        reason: str,
+        actor_role: str,
+        added_steps: Optional[List[str]] = None,
+        reassigned_roles: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Records a bounded adaptive replan or team expansion (max MAX_REPLANS)."""
+        board = self.contract.setdefault("collective_board", {"contributions": [], "replans": []})
+        replans = board.setdefault("replans", [])
+        if len(replans) >= self.MAX_REPLANS:
+            raise ValueError(f"Bounded replan limit ({self.MAX_REPLANS}) exceeded; cannot loop indefinitely.")
+        replan = {
+            "replan_index": len(replans) + 1,
+            "reason": reason,
+            "actor_role": actor_role,
+            "added_steps": list(added_steps or []),
+            "reassigned_roles": dict(reassigned_roles or {}),
+            "contract_version": self.version,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        replans.append(replan)
+        self.contract.setdefault("audit_trail", []).append({
+            "event": "BOUNDED_REPLAN",
+            "replan_index": replan["replan_index"],
+            "actor": actor_role,
+            "reason": reason,
+            "contract_version": self.version,
+            "timestamp": replan["timestamp"],
+        })
+        self._save()
+        return replan

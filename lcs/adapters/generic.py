@@ -72,6 +72,7 @@ class GenericPOSIXAdapter(EnvironmentAdapter):
         # 1. Standard workspace skill roots
         candidates = [
             (os.path.join(real_ws, ".agents", "skills"), "WORKSPACE", True),
+            (os.path.join(real_ws, ".agents", "agents"), "WORKSPACE", True),
             (os.path.join(real_ws, "skills"), "WORKSPACE", True),
         ]
 

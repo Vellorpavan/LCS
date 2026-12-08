@@ -962,6 +962,50 @@ class LCSCoreBridge:
             for up_id in upstream_for_phase_2:
                 dag_edges.append((up_id, s["step_id"], "OUTPUT_TO_INPUT", f"Prerequisite {up_id}"))
 
+        # Classify objective mode and build deep capability profiles for selected capabilities
+        from ..intelligence.capability_profile import classify_objective_mode, extract_capability_profile
+        from ..intelligence.composer import SkillToAgentComposer
+
+        objective_classification = classify_objective_mode(request.original_instruction)
+        inv_by_urn = {}
+        if hasattr(self.ctx, "inventory") and self.ctx.inventory:
+            inv_by_urn = {r.urn: r for r in self.ctx.inventory.list_all() if r.urn in hydrated_urn_set}
+        profiles_by_urn = {urn: extract_capability_profile(rec) for urn, rec in inv_by_urn.items()}
+
+        # Compose dynamic skill-to-agent team (1:1, N:1, 1:N, M:N + DynamicAgentSpec fallback)
+        composition = SkillToAgentComposer.compose(
+            objective=request.original_instruction,
+            steps=steps,
+            profiles_by_urn=profiles_by_urn,
+            host_decision=host_decision if isinstance(host_decision, dict) else None,
+        )
+
+        # Trace Find Skills 9-step acquisition lifecycle when gaps triggered external acquisition
+        acq_rep = acquisition_report if "acquisition_report" in locals() else None
+        acquisition_lifecycle = None
+        if isinstance(acq_rep, dict):
+            acquired_list = list(acq_rep.get("acquired_skills") or [])
+            acquired_names = {
+                (a.get("skill") or a.get("name") or "").lower() if isinstance(a, dict) else str(a).lower()
+                for a in acquired_list
+            }
+            integrated_step_ids = [
+                s["step_id"] for s in steps
+                if s.get("display_name", "").lower() in acquired_names
+                or any(s.get("capability_urn", "").lower().endswith(f":{n}") for n in acquired_names if n)
+            ]
+            acquisition_lifecycle = {
+                "triggered": True,
+                "discovered_count": len(acq_rep.get("candidates_evaluated") or []),
+                "evaluated": bool(acq_rep.get("candidates_evaluated") is not None),
+                "policy_status": acq_rep.get("status"),
+                "acquired_skills": acquired_list,
+                "inventory_refreshed": bool(acquired_list),
+                "hydrated_urns": [s.get("capability_urn") for s in steps if s["step_id"] in integrated_step_ids],
+                "integrated_step_ids": integrated_step_ids,
+                "matched_specialists": [s.get("role") for s in steps if s["step_id"] in integrated_step_ids],
+            }
+
         # Construct execution waves
         waves = []
         if phase_0_ids:
@@ -974,7 +1018,12 @@ class LCSCoreBridge:
         if not waves:
             waves = [[s["step_id"]] for s in steps]
 
-        default_files = sorted(list(all_deliverables_set)) if all_deliverables_set else ["main.py", "test_service.py"]
+        if all_deliverables_set:
+            default_files = sorted(list(all_deliverables_set))
+        elif objective_classification["mode"] in ("informational", "analysis") and not objective_classification["requires_code_deliverables"]:
+            default_files = ["report.md"]
+        else:
+            default_files = ["main.py", "test_service.py"]
         default_cmds = sorted(list(all_verification_cmds_set))
         obj_lower = request.original_instruction.lower()
         requires_functional_tests = any(
@@ -1035,11 +1084,16 @@ class LCSCoreBridge:
             "created_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             "request_id": request.request_id,
             "objective": request.original_instruction,
+            "objective_mode": objective_classification["mode"],
+            "objective_classification": objective_classification,
             "workspace_root": os.path.abspath(workspace_root or os.getcwd()),
             "total_steps": len(steps),
             "execution_waves": waves,
             "dag_edges": dag_edges,
             "steps": steps,
+            "composition": composition,
+            "capability_profiles": {u: p.to_dict() for u, p in profiles_by_urn.items()},
+            "acquisition_lifecycle": acquisition_lifecycle,
             "expected_deliverables": [
                 {
                     "step_id": s["step_id"],
@@ -1054,6 +1108,7 @@ class LCSCoreBridge:
                 "require_tests_pass": require_tests_pass,
                 "require_functional_tests": requires_functional_tests,
                 "require_browser_tests": requires_browser_tests,
+                "require_collective_sync": bool(composition.get("requires_collective_sync", False)),
                 "expected_files": default_files,
                 "verification_commands": default_cmds,
                 "browser_verification_commands": browser_cmds,
@@ -1501,5 +1556,124 @@ class LCSCoreBridge:
             "attempt_index": attempt_index,
             "history_length": len(step_hist),
             "record": record,
+        }
+
+    def bounded_replan_plan(
+        self,
+        run_id: str,
+        workspace_root: Optional[str] = None,
+        reason: str = "",
+        actor_role: str = "coordinator",
+        add_capability_urn: Optional[str] = None,
+        reassign_roles: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Executes a bounded adaptive replan on an active run:
+        - Adds a newly discovered/needed capability step or reassigns specialist roles.
+        - Re-runs SkillToAgentComposer and bumps plan_revision.
+        - Enforces ProjectContractManager.MAX_REPLANS (3) to prevent unbounded loops.
+        """
+        from ..verification.persistence import VerificationAuditStore
+        from ..sync.contract import ProjectContractManager
+        from ..intelligence.composer import SkillToAgentComposer
+        import datetime
+
+        if not reason or not reason.strip():
+            return {"status": "REPLAN_REJECTED", "error": "reason is required."}
+        planned = VerificationAuditStore.get_planned_run(self.ctx.conn, run_id) if hasattr(self.ctx, "conn") and self.ctx.conn else None
+        if not planned:
+            return {"status": "REPLAN_REJECTED", "error": f"Unknown run ID '{run_id}'."}
+
+        actual_ws = os.path.abspath(workspace_root or planned.get("workspace_root") or os.getcwd())
+        if os.path.abspath(planned.get("workspace_root") or "") != actual_ws:
+            return {"status": "REPLAN_REJECTED", "error": "Workspace mismatch."}
+
+        plan_dict = dict(planned.get("plan") or {})
+        steps = list(plan_dict.get("steps") or [])
+        waves = list(plan_dict.get("execution_waves") or [])
+        added_step_ids: List[str] = []
+
+        if reassign_roles:
+            for st in steps:
+                sid = st.get("step_id")
+                if sid in reassign_roles:
+                    st["role"] = reassign_roles[sid]
+                    st["agent_id"] = reassign_roles[sid]
+
+        if add_capability_urn:
+            cap_name = add_capability_urn.split(":")[-1]
+            new_sid = f"step-{len(steps) + 1}-{cap_name}"
+            instr = f"Execute acquired/added capability '{cap_name}' for objective: {planned['objective']}"
+            try:
+                if hasattr(self.ctx, "hydration_engine") and self.ctx.hydration_engine:
+                    hyd = self.ctx.hydration_engine.hydrate_capability(add_capability_urn)
+                    if getattr(hyd, "raw_instructions", None):
+                        instr = hyd.raw_instructions
+            except Exception:
+                pass
+            new_step = {
+                "step_id": new_sid,
+                "step_index": len(steps) + 1,
+                "capability_urn": add_capability_urn,
+                "display_name": cap_name,
+                "role": f"{cap_name}-specialist",
+                "agent_urn": None,
+                "agent_id": None,
+                "agent_source": None,
+                "paired_skills": [add_capability_urn],
+                "covers_requirements": [],
+                "selection_reason": f"Bounded adaptive replan: {reason.strip()}",
+                "instructions": instr,
+                "expected_deliverables": [],
+                "verification_criteria": [],
+                "phase_rank": 1,
+                "dependencies": [],
+            }
+            steps.append(new_step)
+            waves.append([new_sid])
+            added_step_ids.append(new_sid)
+
+        mgr = ProjectContractManager(actual_ws)
+        try:
+            replan_rec = mgr.record_bounded_replan(
+                reason=reason.strip(),
+                actor_role=actor_role,
+                added_steps=added_step_ids,
+                reassigned_roles=reassign_roles,
+            )
+        except ValueError as exc:
+            return {"status": "REPLAN_REJECTED", "error": str(exc)}
+
+        plan_dict["steps"] = steps
+        plan_dict["total_steps"] = len(steps)
+        plan_dict["execution_waves"] = waves
+        plan_dict["composition"] = SkillToAgentComposer.compose(
+            objective=planned["objective"],
+            steps=steps,
+        )
+        revs = list(plan_dict.get("plan_revisions") or [])
+        revs.append({
+            "revision": len(revs) + 1,
+            "justification": reason.strip(),
+            "added_steps": added_step_ids,
+            "reassigned_roles": reassign_roles or {},
+            "reconciled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
+        plan_dict["plan_revisions"] = revs
+
+        VerificationAuditStore.record_planned_run(
+            conn=self.ctx.conn,
+            run_id=run_id,
+            objective=planned["objective"],
+            workspace_root=actual_ws,
+            plan_dict=plan_dict,
+        )
+        return {
+            "status": "REPLAN_APPLIED",
+            "run_id": run_id,
+            "revision": len(revs),
+            "replan": replan_rec,
+            "added_steps": added_step_ids,
+            "composition": plan_dict["composition"],
         }
 

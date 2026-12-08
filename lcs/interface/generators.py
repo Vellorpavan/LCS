@@ -68,7 +68,9 @@ command -v lcs >/dev/null 2>&1 && lcs call-me-plan "$*" --workspace "<workspace_
    - `execution_waves`: Ordered topological stages `[[step_id, ...], ...]`.
    - `dag_edges`: Dependency pairs `[[from_step, to_step], ...]`.
    - `project_contract`: Shared contract metadata (`contract_id`, `version`, `components`, `interfaces`).
-   - `steps`: Step specs with `capability_urn`, `role`, `agent_id`, `paired_skills`, `instructions`, `expected_deliverables`, and `verification_criteria`.
+   - `composition`: Dynamic skill-to-agent team composition (`topologies`, `agent_team` with `1:1`, `N:1`, `1:N`, `M:N`, and any `dynamic_spec` `DynamicAgentSpec`).
+   - `objective_mode`: Classified mode (`implementation`, `informational`, `analysis`, `documentation`, `hybrid`).
+   - `steps`: Step specs with `capability_urn`, `role`, `agent_id`, `paired_skills`, `dynamically_configured_agent`, `instructions`, `expected_deliverables`, and `verification_criteria`.
 
 If planning returns `PLAN_BLOCKED` or an error, stop immediately and report the unresolved capability gap or blocker. Do NOT directly implement the objective as an undocumented substitute for specialist orchestration.
 
@@ -77,16 +79,18 @@ Iterate through each wave in `execution_waves` sequentially:
 1. For each step in the wave:
    - Hydrate relevant skill instructions (`lcs hydrate <capability_urn>` or `step["instructions"]`) and supply them alongside `paired_skills` and the current `.lcs/project_contract.json` interfaces.
    - When native specialist agent dispatch is supported (`invoke_subagent`):
-     - Dispatch the specialist subagent using the selected `agent_id` / `role`:
+     - Consume `composition["agent_team"]` (supporting `1:1`, `N:1` multi-skill specialists, `1:N` shared-skill collaborators, `M:N`, and `dynamic_spec` `DynamicAgentSpec` when no existing specialist exists) and query `lcs call-me-sync --run-id "<request_id>" --workspace "<workspace_root>" --context-for "<role>" --format-json` for relevant upstream findings (and pass `--invocation-id "<conversationId>"` to record delivery/acknowledgment).
+     - Dispatch the specialist subagent using the composed `agent_id` / `role`:
        - `TypeName`: `"self"`
        - `Role`: `step["agent_id"]` or `step["role"]`
-       - `Prompt`: Hydrated skill instructions + `paired_skills`, specifying:
+       - `Prompt`: Hydrated skill instructions + all `paired_skills` + `dynamic_spec` (if `dynamically_configured`) + relevant collective context, specifying:
          - Authorized workspace: `workspace_root`
          - Expected deliverables: `expected_deliverables`
          - Verification criteria: `verification_criteria`
          - Shared contract path & interfaces: `.lcs/project_contract.json`
          - Any artifacts or context produced by preceding waves
      - Record the native `conversationId` and execution outcome on the authoritative step via `lcs call-me-record-step "<request_id>" --step-id "<step_id>" --role "<actual_role>" --invocation-id "<conversationId>" --instructions-supplied --instructions-applied --workspace "<workspace_root>" --format-json` (appending retries/repairs without overwriting history).
+     - Publish relevant findings, decisions, evidence, errors, or missing expertise via `lcs call-me-sync --run-id "<request_id>" --workspace "<workspace_root>" --role "<role>" --invocation-id "<conversationId>" --kind <kind> --topic "<topic>" --payload-json '<json>' --targets <roles...> --format-json`. Use `--replan-reason` + `--add-capability-urn` if bounded adaptive replanning is needed. If independent final review is required, run the review after all deliverables are finalized and publish `evidence` covering all final deliverable paths and digests.
    - When native agent dispatch is unavailable:
      - Report the limitation explicitly and use only an explicitly supported execution mode; never fabricate specialist `invocation_id` values or bypass `call-me-record-step`.
 2. **Bidirectional Shared-Contract Synchronization (`ProjectContractManager`)**:
@@ -109,7 +113,7 @@ The verification gate strictly enforces:
 - Physical file existence and non-emptiness (>0 bytes) with cryptographic SHA-256 digests (`artifact_verified`).
 - Automated functional test command execution exiting with code 0 under authorized test binaries (`functional_verified`).
 - Mandatory specialist orchestration completion (`orchestration_verified: true`) across all planned DAG steps at the current `plan_revision` and `contract_version`.
-- Objective-level fulfillment (`objective_fulfilled: true`, `fulfillment_status: "FULFILLED"`), rejecting weaker fallback substitutes, obsolete plan-revision receipts, unrecorded/placeholder specialist steps, and skipped mandatory tests.
+- Independent accuracy validation (`accuracy_verified: true`): for informational objectives pass `--informational-report <report.json>` (with `claims`, `sources`, `contradictions`, `uncertainty_disclosed`), and resolve any challenger `error` objections on the collective board before reporting fulfillment.
 - Zero stale (`NEEDS_UPDATE`) contract components in `.lcs/project_contract.json`.
 
 ### Phase 4: Truthful Outcome Reporting & Receipt Inspection

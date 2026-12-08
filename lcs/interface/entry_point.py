@@ -189,6 +189,7 @@ class CallMeInterface:
         verification_commands: Optional[List[Any]] = None,
         workspace_root: Optional[str] = None,
         verification_only: bool = False,
+        informational_report: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Verifies real physical deliverables and tests against the authorized workspace,
@@ -528,11 +529,239 @@ class CallMeInterface:
         deliverable_verified = bool(
             artifact_verified and (not require_tests_pass or functional_verified)
         )
+
+        # Independent Accuracy Intelligence evaluation (checks unresolved errors, claims/sources, coverage)
+        from ..verification.accuracy import AccuracyEvaluator
+        collective_contribs = []
+        collective_deliveries = []
+        contract_components = {}
+        if os.path.isfile(contract_file):
+            try:
+                from ..sync.contract import ProjectContractManager
+                _cm = ProjectContractManager(actual_ws)
+                _board = _cm.contract.get("collective_board") or {}
+                collective_contribs = list(_board.get("contributions") or [])
+                collective_deliveries = list(_board.get("deliveries") or [])
+                contract_components = dict(_cm.contract.get("components") or {})
+            except Exception:
+                pass
+
+        p_obj_eval = planned_run.get("plan") if planned_run else {}
+        obj_mode = (p_obj_eval or {}).get("objective_mode") or "implementation"
+
+        # Enforce collective synchronization when multi-specialist team (team_size >= 2) requires it
+        v_crit_eval = (p_obj_eval or {}).get("verification_criteria") or {}
+        p_steps_eval = (p_obj_eval or {}).get("steps") or []
+        p_rev_eval = len((p_obj_eval or {}).get("plan_revisions") or [])
+        require_collective_sync = bool(
+            not is_explicit_verification_only
+            and isinstance(v_crit_eval, dict)
+            and v_crit_eval.get("require_collective_sync", False)
+            and len(p_steps_eval) >= 2
+        )
+
+        valid_collective_contribs: List[Dict[str, Any]] = []
+        if require_collective_sync:
+            import datetime as _dt
+            import hashlib as _hashlib
+
+            exec_hist_eval = (p_obj_eval or {}).get("step_execution_history") or {}
+            exec_recs_eval = (p_obj_eval or {}).get("step_execution_records") or {}
+            recorded_inv_to_role: Dict[str, str] = {}
+            recorded_roles: set = set()
+            latest_non_review_dt = None
+            planned_roles = {
+                st.get("role") for st in p_steps_eval
+                if isinstance(st, dict) and st.get("role")
+            }
+
+            for st in p_steps_eval:
+                if not isinstance(st, dict):
+                    continue
+                sid = st.get("step_id")
+                hist_list = exec_hist_eval.get(sid) if isinstance(exec_hist_eval.get(sid), list) else []
+                recs = [r for r in hist_list if isinstance(r, dict)]
+                if not recs and isinstance(exec_recs_eval.get(sid), dict):
+                    recs = [exec_recs_eval[sid]]
+                for rec in recs:
+                    if rec.get("plan_revision", 0) == p_rev_eval and rec.get("outcome") in ("SUCCEEDED", "ADAPTED"):
+                        inv = str(rec.get("invocation_id") or "").strip()
+                        arole = str(rec.get("actual_role") or "").strip()
+                        if inv and arole:
+                            recorded_inv_to_role[inv] = arole
+                            recorded_roles.add(arole)
+                        if "review" not in str(sid or "").lower() and rec.get("recorded_at"):
+                            try:
+                                rdt = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
+                                if latest_non_review_dt is None or rdt > latest_non_review_dt:
+                                    latest_non_review_dt = rdt
+                            except Exception:
+                                pass
+
+            known_roles = planned_roles | recorded_roles
+            valid_kinds = {"knowledge", "decision", "evidence", "error", "missing_expertise"}
+            sync_failures: List[str] = []
+            _TOKEN_TOPICS = {"noop", "ping", "test", "token", "dummy", "placeholder", "unrelated"}
+
+            for c in collective_contribs:
+                if not isinstance(c, dict):
+                    continue
+                c_run = c.get("run_id")
+                if c_run and c_run != run_id:
+                    continue
+                c_rev = c.get("plan_revision")
+                if c_rev is not None and c_rev != p_rev_eval:
+                    continue
+                c_ver = c.get("contract_version")
+                if c_ver is not None and contract_ver_current is not None and (c_ver < 1 or c_ver > contract_ver_current):
+                    continue
+                kind_c = str(c.get("kind") or "").strip().lower()
+                topic_c = str(c.get("topic") or "").strip()
+                payload_c = c.get("payload")
+                inv_c = str(c.get("invocation_id") or "").strip()
+                role_c = str(c.get("contributor_role") or "").strip()
+
+                if kind_c not in valid_kinds:
+                    continue
+                if not topic_c or not isinstance(payload_c, dict) or not payload_c:
+                    continue
+                if not inv_c or inv_c not in recorded_inv_to_role or recorded_inv_to_role[inv_c] != role_c:
+                    continue
+                if role_c not in known_roles:
+                    continue
+                targets_c = [t for t in (c.get("target_roles") or []) if t]
+                affects_c = [a for a in (c.get("affects_components") or []) if a]
+                if targets_c and not any(t in known_roles for t in targets_c):
+                    continue
+                if affects_c and not any(a in contract_components for a in affects_c):
+                    continue
+                if not targets_c and not affects_c and topic_c.lower() in _TOKEN_TOPICS:
+                    continue
+                valid_collective_contribs.append(c)
+
+            if not valid_collective_contribs:
+                sync_failures.append(
+                    "Multi-specialist plan requires at least one valid, non-empty collective_board contribution bound to a recorded specialist invocation_id at the current run and plan_revision."
+                )
+            else:
+                # Verify mandatory recipients received applicable context
+                delivered_pairs = {
+                    (d.get("contribution_id"), d.get("role"))
+                    for d in collective_deliveries
+                    if isinstance(d, dict)
+                    and d.get("contribution_id")
+                    and d.get("role")
+                    and (not d.get("run_id") or d.get("run_id") == run_id)
+                }
+                for c in valid_collective_contribs:
+                    cid = c.get("contribution_id")
+                    c_role = c.get("contributor_role")
+                    mandatory_recipients = {
+                        r for r in (c.get("target_roles") or [])
+                        if r and r != c_role and r in known_roles
+                    }
+                    for comp_name in (c.get("affects_components") or []):
+                        owner = (contract_components.get(comp_name) or {}).get("owner_role")
+                        if owner and owner != c_role and owner in known_roles:
+                            mandatory_recipients.add(owner)
+                    missing_deliv = sorted(r for r in mandatory_recipients if (cid, r) not in delivered_pairs)
+                    if missing_deliv:
+                        sync_failures.append(
+                            f"Contribution '{cid}' ({c.get('topic')}) was not delivered to mandatory recipients: {missing_deliv}"
+                        )
+
+                # Independent final review integrity check
+                obj_lower_eval = str((p_obj_eval or {}).get("objective") or "").lower()
+                require_final_review = bool(
+                    v_crit_eval.get("require_final_review", False)
+                    or "independent review" in obj_lower_eval
+                    or "independent final review" in obj_lower_eval
+                )
+                review_contribs = [
+                    c for c in valid_collective_contribs
+                    if c.get("kind") == "evidence"
+                    and (
+                        "review" in str(c.get("topic") or "").lower()
+                        or "files_reviewed" in (c.get("payload") or {})
+                        or "verdict" in (c.get("payload") or {})
+                    )
+                ]
+                if require_final_review and not review_contribs:
+                    sync_failures.append("Objective requires independent final review evidence on collective_board.")
+                elif review_contribs:
+                    latest_rev = review_contribs[-1]
+                    rev_payload = latest_rev.get("payload") or {}
+                    verdict = str(rev_payload.get("verdict") or "").strip().upper()
+                    if verdict in ("REJECTED", "FAILED", "CHANGES_REQUESTED"):
+                        sync_failures.append(f"Final review verdict is not approved ({verdict}).")
+                    reviewed_files = rev_payload.get("files_reviewed")
+                    if isinstance(reviewed_files, list) and expected_files:
+                        rev_basenames = {os.path.basename(str(f)) for f in reviewed_files if f}
+                        missing_rev = [
+                            ef for ef in expected_files
+                            if os.path.basename(str(ef)) not in rev_basenames and str(ef) not in reviewed_files
+                        ]
+                        if missing_rev:
+                            sync_failures.append(
+                                f"Review evidence is partial/incomplete; missing final deliverables: {missing_rev}"
+                            )
+                    rev_digests = rev_payload.get("file_digests")
+                    if isinstance(rev_digests, dict):
+                        for rf, expected_d in rev_digests.items():
+                            rpath = os.path.join(actual_ws, str(rf))
+                            if os.path.isfile(rpath):
+                                with open(rpath, "rb") as _rfh:
+                                    actual_d = _hashlib.sha256(_rfh.read()).hexdigest()
+                                if actual_d != expected_d:
+                                    sync_failures.append(f"Review evidence digest mismatch for '{rf}' (stale review).")
+                    if latest_non_review_dt is not None and latest_rev.get("timestamp"):
+                        try:
+                            rev_dt = _dt.datetime.fromisoformat(str(latest_rev["timestamp"]).replace("Z", "+00:00"))
+                            if rev_dt < latest_non_review_dt:
+                                sync_failures.append(
+                                    "Review evidence predates subsequent deliverable step execution (stale partial review)."
+                                )
+                        except Exception:
+                            pass
+
+            if sync_failures:
+                sync_verified = False
+                res.is_verified = False
+                res.state = VerificationState.FAILED
+                res.add_evidence(
+                    EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                    "Multi-specialist collective synchronization check",
+                    False,
+                    details="; ".join(sync_failures),
+                )
+
+        accuracy_evaluation = AccuracyEvaluator.evaluate(
+            objective_mode=obj_mode,
+            deliverable_verified=deliverable_verified,
+            orchestration_verified=orchestration_verified,
+            sync_verified=sync_verified,
+            plan_obj=p_obj_eval,
+            informational_report=informational_report,
+            collective_contributions=collective_contribs,
+            require_tests_pass=require_tests_pass,
+            functional_verified=functional_verified,
+        )
+        if not accuracy_evaluation["accuracy_verified"]:
+            res.is_verified = False
+            res.state = VerificationState.FAILED
+            res.add_evidence(
+                EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                "Accuracy intelligence independent evaluation",
+                False,
+                details="; ".join(accuracy_evaluation.get("issues") or ["Accuracy check failed."]),
+            )
+
         objective_fulfilled = bool(
             res.is_verified
             and deliverable_verified
             and orchestration_verified
             and sync_verified
+            and accuracy_evaluation["accuracy_verified"]
             and not substitute_detected
             and not skipped_test_detected
         )
@@ -597,6 +826,8 @@ class CallMeInterface:
             "orchestration_verified": orchestration_verified,
             "orchestration_status": orchestration_status,
             "sync_verified": sync_verified,
+            "accuracy_verified": accuracy_evaluation["accuracy_verified"],
+            "accuracy_evaluation": accuracy_evaluation,
             "objective_fulfilled": objective_fulfilled,
             "fulfillment_status": fulfillment_status,
             "substitute_reason": substitute_reason,
