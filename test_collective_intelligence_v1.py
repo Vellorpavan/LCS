@@ -963,6 +963,65 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
         with self._build_ctx(ws) as ctx4:
             self.assertFalse(any(r.urn == urn for r in ctx4.inventory.list_all()))
 
+    def test_13_resource_aware_concurrency_workflow_enforcement_and_acquired_reuse(self) -> None:
+        ws = self._make_ws()
+        for sname, desc in [
+            ("toml-loader-a", "Load TOML configs into app.py"),
+            ("toml-validator-b", "Validate TOML configs in app.py"),
+            ("readme-docs", "Write README.md documentation"),
+        ]:
+            sdir = os.path.join(ws, ".agents", "skills", sname)
+            os.makedirs(sdir, exist_ok=True)
+            with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(f"---\nname: {sname}\ndescription: {desc}\n---\n# {sname}\n{desc}\n")
+
+        with self._build_ctx(ws) as ctx:
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Load TOML configs, validate TOML configs, and write README.md",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["toml-loader-a"].urn, "step_id": "step-1-load", "role": "dev-a", "expected_deliverables": ["app.py"]},
+                            {"urn": by_name["toml-validator-b"].urn, "step_id": "step-2-val", "role": "dev-b", "expected_deliverables": ["app.py"]},
+                            {"urn": by_name["readme-docs"].urn, "step_id": "step-3-doc", "role": "doc-writer", "expected_deliverables": ["README.md"]},
+                        ]
+                    },
+                },
+            )
+            rs = plan["resource_schedule"]
+            self.assertGreaterEqual(len(rs["file_conflict_serializations"]), 1)
+            self.assertGreaterEqual(len(plan["execution_waves"]), 2)
+            # Non-conflicting steps (step-1-load + step-3-doc) remain parallel in Wave 1
+            self.assertEqual(len(plan["execution_waves"][0]), 2)
+
+            # Missing skill workflow execution (instructions_applied=False) MUST fail verification
+            run_id = plan["request_id"]
+            with open(os.path.join(ws, "app.py"), "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+            with open(os.path.join(ws, "README.md"), "w", encoding="utf-8") as f:
+                f.write("# Docs\n")
+            for st in plan["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}", instructions_supplied=True, instructions_applied=False, workspace_root=ws,
+                )
+            ver_no_wf = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md"], workspace_root=ws)
+            self.assertFalse(ver_no_wf["orchestration_verified"])
+            self.assertFalse(ver_no_wf["objective_fulfilled"])
+
+            # Subsequent plan_call_me reuses local installed skill without calling external Find Skills
+            with patch("lcs.intelligence.find_skills_provider.FindSkillsAcquisitionCoordinator.resolve_gaps") as mock_rg:
+                plan_reuse = ctx.call_me.plan_call_me(
+                    "/call-me Load TOML configs into app.py",
+                    workspace_root=ws,
+                    inputs={"acquisition_policy": "ask"},
+                )
+                mock_rg.assert_not_called()
+                self.assertEqual(plan_reuse["status"], "PLAN_READY")
+
 
 if __name__ == "__main__":
     unittest.main()

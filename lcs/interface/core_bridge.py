@@ -1028,17 +1028,54 @@ class LCSCoreBridge:
                 "matched_specialists": [s.get("role") for s in steps if s["step_id"] in integrated_step_ids],
             }
 
-        # Construct execution waves
-        waves = []
-        if phase_0_ids:
-            waves.append(phase_0_ids)
-        if phase_1_ids:
-            waves.append(phase_1_ids)
-        if phase_2_ids:
-            waves.append(phase_2_ids)
+        # Construct resource-aware execution waves (serialize conflicting file ownership and cap per-wave concurrency)
+        max_concurrent_per_wave = 4
+        waves: List[List[str]] = []
+        file_conflict_serializations: List[Dict[str, str]] = []
+        step_by_id_map = {s["step_id"]: s for s in steps}
+
+        for phase_ids in (phase_0_ids, phase_1_ids, phase_2_ids):
+            if not phase_ids:
+                continue
+            remaining = list(phase_ids)
+            prev_subwave_tail: Optional[str] = None
+            while remaining:
+                current_wave: List[str] = []
+                used_files: Set[str] = set()
+                next_remaining: List[str] = []
+                for sid in remaining:
+                    st_obj = step_by_id_map[sid]
+                    st_files = {os.path.basename(str(f)).lower() for f in (st_obj.get("expected_deliverables") or []) if f}
+                    has_file_conflict = bool(st_files & used_files)
+                    if (not has_file_conflict) and len(current_wave) < max_concurrent_per_wave:
+                        current_wave.append(sid)
+                        used_files |= st_files
+                        if prev_subwave_tail and prev_subwave_tail not in st_obj["dependencies"]:
+                            st_obj["dependencies"].append(prev_subwave_tail)
+                            dag_edges.append((prev_subwave_tail, sid, "FILE_OWNERSHIP_SERIALIZATION", f"Serialized after {prev_subwave_tail}"))
+                    else:
+                        if has_file_conflict and current_wave:
+                            file_conflict_serializations.append({
+                                "step_id": sid,
+                                "serialized_after": current_wave[-1],
+                                "reason": f"Overlapping deliverable ownership: {sorted(st_files & used_files)}",
+                            })
+                        next_remaining.append(sid)
+                if not current_wave and next_remaining:
+                    current_wave.append(next_remaining.pop(0))
+                waves.append(current_wave)
+                prev_subwave_tail = current_wave[-1]
+                remaining = next_remaining
 
         if not waves:
             waves = [[s["step_id"]] for s in steps]
+        resource_schedule = {
+            "max_concurrent_per_wave": max_concurrent_per_wave,
+            "host_concurrency_supported": True,
+            "wave_count": len(waves),
+            "parallel_eligible_waves": [w for w in waves if len(w) >= 2],
+            "file_conflict_serializations": file_conflict_serializations,
+        }
 
         if all_deliverables_set:
             default_files = sorted(list(all_deliverables_set))
@@ -1111,6 +1148,7 @@ class LCSCoreBridge:
             "workspace_root": os.path.abspath(workspace_root or os.getcwd()),
             "total_steps": len(steps),
             "execution_waves": waves,
+            "resource_schedule": resource_schedule,
             "dag_edges": dag_edges,
             "steps": steps,
             "composition": composition,

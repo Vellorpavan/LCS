@@ -451,8 +451,8 @@ class CallMeInterface:
                         if not inv_id or len(inv_id) < 4 or inv_id.lower() in {"placeholder", "fake", "dummy", "none", "null", "n/a", "todo", "tbd", "unknown", "mock", "mock-id"}:
                             orchestration_failures.append(f"Step '{sid}' has invalid invocation_id '{inv_id}'.")
                             continue
-                        if not (rec.get("instructions_hydrated") and rec.get("instructions_supplied")):
-                            orchestration_failures.append(f"Step '{sid}' lacks hydrated/supplied instruction evidence.")
+                        if not (rec.get("instructions_hydrated") and rec.get("instructions_supplied") and rec.get("instructions_applied")):
+                            orchestration_failures.append(f"Step '{sid}' lacks hydrated/supplied/applied skill workflow evidence.")
                             continue
                         if p_created_dt is not None and rec.get("recorded_at"):
                             try:
