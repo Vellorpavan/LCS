@@ -174,13 +174,23 @@ class UnifiedCapabilityInventory:
         return self.get_inventory_summary()
 
     def _collect_root_mtimes(self, adapters: List[Any]) -> Dict[str, Any]:
-        """Collects lightweight root directory mtimes and workspace file mtimes for cross-process snapshot validation."""
+        """Collects lightweight capability-root mtimes and workspace file mtimes for cross-process snapshot validation."""
         roots: Dict[str, int] = {}
         for adapter in adapters:
             try:
                 for cr in adapter.discover_capability_roots():
                     rp = os.path.realpath(cr.root_path)
-                    if os.path.isdir(rp):
+                    if not os.path.isdir(rp):
+                        continue
+                    # Do not stat volatile host root dirs (e.g. ~/.gemini/antigravity) whose mtime
+                    # changes on conversation/brain writes; stat their capability subdirectories instead.
+                    base = os.path.basename(rp)
+                    if base in ("antigravity", ".claude", ".opencode", ".codex", ".gemini"):
+                        for sub in ("skills", "agents", "commands", "rules", "plugins", "workflows"):
+                            sp = os.path.join(rp, sub)
+                            if os.path.isdir(sp):
+                                roots[sp] = os.stat(sp).st_mtime_ns
+                    else:
                         roots[rp] = os.stat(rp).st_mtime_ns
             except Exception:
                 continue
@@ -200,7 +210,7 @@ class UnifiedCapabilityInventory:
         env_paths = os.environ.get("LCS_CAPABILITY_PATHS") or os.environ.get("LCS_SKILL_PATHS") or ""
         return {"roots": roots, "env_paths": env_paths}
 
-    def _try_reuse_cross_process_snapshot(self, adapters: List[Any], ttl_seconds: float = 120.0) -> bool:
+    def _try_reuse_cross_process_snapshot(self, adapters: List[Any], ttl_seconds: float = 3600.0) -> bool:
         """Returns True if SQLite catalog already holds a fresh, stat-validated snapshot for this workspace."""
         if not self._inventory or os.environ.get("LCS_FORCE_DISCOVERY") == "1":
             return False
@@ -588,16 +598,28 @@ class UnifiedCapabilityInventory:
                         except Exception:
                             pass
                         continue
+                    stat_target = res_path
+                    if os.path.isdir(res_path):
+                        for cand_name in ("SKILL.md", "WORKFLOW.md", "README.md"):
+                            cand_p = os.path.join(res_path, cand_name)
+                            if os.path.isfile(cand_p):
+                                stat_target = cand_p
+                                break
                     try:
-                        raw_bytes, _ = SafeFileReader.read_exact_bytes(res_path, MAX_INSTRUCTION_FILE_SIZE)
-                        raw_text = raw_bytes.decode("utf-8", errors="replace")
-                        st = os.stat(res_path)
-                        self._stat_fingerprints[os.path.realpath(res_path)] = (st.st_mtime_ns, st.st_size)
+                        if os.path.isfile(stat_target):
+                            st = os.stat(stat_target)
+                            self._stat_fingerprints[os.path.realpath(stat_target)] = (st.st_mtime_ns, st.st_size)
                         if raw_digest:
                             self._db_content_digests[urn] = raw_digest
                     except Exception:
                         pass
-                elif res_path and os.path.exists(res_path):
+                    if not (db_desc and db_desc.strip()) and os.path.isfile(stat_target):
+                        try:
+                            raw_bytes, _ = SafeFileReader.read_exact_bytes(stat_target, MAX_INSTRUCTION_FILE_SIZE)
+                            raw_text = raw_bytes.decode("utf-8", errors="replace")
+                        except Exception:
+                            pass
+                elif res_path and os.path.isfile(res_path):
                     try:
                         raw_bytes, _ = SafeFileReader.read_exact_bytes(res_path, MAX_INSTRUCTION_FILE_SIZE)
                         raw_text = raw_bytes.decode("utf-8", errors="replace")
@@ -606,8 +628,8 @@ class UnifiedCapabilityInventory:
 
                 # Parse frontmatter / description
                 description = (db_desc and db_desc.strip()) or self._extract_description(raw_text)
-                reqs = self._extract_execution_requirements(raw_text, rtype)
-                deps = self._extract_dependencies(raw_text)
+                reqs = self._extract_execution_requirements(raw_text, rtype) if raw_text else ExecutionRequirement()
+                deps = self._extract_dependencies(raw_text) if raw_text else []
 
                 prov = ProvenanceRecord(
                     origin_host=origin.lower() if origin else "generic_posix",

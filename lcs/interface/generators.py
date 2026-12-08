@@ -232,6 +232,26 @@ When the user invokes `/call-me <objective>`:
             return False
 
     @classmethod
+    def _render_with_resolved_executables(cls, template: str) -> str:
+        """Resolves the active Python/LCS executable paths so venvs work without manual PATH pinning."""
+        import sys
+        py_bin = sys.executable or "python3"
+        lcs_bin = os.path.join(os.path.dirname(py_bin), "lcs")
+        if os.path.isfile(lcs_bin) and os.access(lcs_bin, os.X_OK):
+            rendered = template.replace(
+                "command -v lcs >/dev/null 2>&1 && lcs ",
+                f'[ -x "{lcs_bin}" ] && "{lcs_bin}" || command -v lcs >/dev/null 2>&1 && lcs ',
+            )
+            # Use subshell-safe conditional so || python3 fallback still works cleanly:
+            rendered = template.replace(
+                "command -v lcs >/dev/null 2>&1 && lcs ",
+                f'LCS_CMD="$( [ -x "{lcs_bin}" ] && printf %s "{lcs_bin}" || command -v lcs 2>/dev/null )" && [ -n "$LCS_CMD" ] && "$LCS_CMD" ',
+            )
+            rendered = rendered.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
+            return rendered
+        return template.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
+
+    @classmethod
     def install_antigravity(
         cls,
         workspace_root: str,
@@ -248,7 +268,7 @@ When the user invokes `/call-me <objective>`:
 
         os.makedirs(target_dir, exist_ok=True)
         file_path = os.path.join(target_dir, "SKILL.md")
-        cls._safe_write_artifact(file_path, cls.ANTIGRAVITY_SKILL_TEMPLATE, overwrite=overwrite)
+        cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(cls.ANTIGRAVITY_SKILL_TEMPLATE), overwrite=overwrite)
         return file_path
 
     @classmethod
@@ -268,7 +288,7 @@ When the user invokes `/call-me <objective>`:
 
         os.makedirs(target_dir, exist_ok=True)
         file_path = os.path.join(target_dir, "call-me.md")
-        cls._safe_write_artifact(file_path, cls.CLAUDE_CODE_COMMAND_TEMPLATE, overwrite=overwrite)
+        cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(cls.CLAUDE_CODE_COMMAND_TEMPLATE), overwrite=overwrite)
         return file_path
 
     @classmethod
@@ -287,7 +307,7 @@ When the user invokes `/call-me <objective>`:
             target_dir = os.path.join(workspace_root, ".opencode", "commands")
         os.makedirs(target_dir, exist_ok=True)
         file_path = os.path.join(target_dir, "call-me.md")
-        cls._safe_write_artifact(file_path, cls.OPENCODE_COMMAND_TEMPLATE, overwrite=overwrite)
+        cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(cls.OPENCODE_COMMAND_TEMPLATE), overwrite=overwrite)
         return file_path
 
     @classmethod
@@ -306,7 +326,7 @@ When the user invokes `/call-me <objective>`:
             target_dir = os.path.join(workspace_root, ".agents", "skills", "call-me")
         os.makedirs(target_dir, exist_ok=True)
         file_path = os.path.join(target_dir, "SKILL.md")
-        cls._safe_write_artifact(file_path, cls.ANTIGRAVITY_SKILL_TEMPLATE, overwrite=overwrite)
+        cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(cls.ANTIGRAVITY_SKILL_TEMPLATE), overwrite=overwrite)
         return file_path
 
     @classmethod

@@ -433,13 +433,17 @@ class SemanticReasoner:
             query_parts.append(req.text)
         query = " ".join(p for p in query_parts if p)
 
-        matches = HybridSemanticRetriever.search(agent_records, query, limit=5)
         q_kws = _extract_keywords(query)
         q_exp = set(q_kws)
         for k in q_kws:
             q_exp |= stem_token(k)
+            for syn in TECHNICAL_SYNONYMS.get(k, []):
+                q_exp.add(syn.lower())
         q_words = set(re.split(r"[^a-z0-9_+#.-]+", query.lower()))
-        for m in matches:
+        skill_words = set(_extract_keywords(f"{getattr(skill_record, 'name', '')} {getattr(skill_record, 'description', '')}"))
+        best_agent = None
+        best_agent_score = -1.0
+        for m in agent_records:
             m_name = m.name.lower()
             if "host agent" in m_name or "lcs skill agent" in m_name or "mcp server host" in m_name or m_name.startswith("lcs-"):
                 continue
@@ -450,13 +454,20 @@ class SemanticReasoner:
             m_stemmed = set(m_words)
             for mw in m_words:
                 m_stemmed |= stem_token(mw)
-            if sc < 20.0 and len(q_exp & m_stemmed) < 2:
+            overlap_cnt = len((q_exp - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
+            if sc < 15.0 and overlap_cnt < 2:
+                continue
+            if overlap_cnt == 0 and sc < 30.0:
                 continue
             unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in q_words]
             if unmatched_markers:
                 continue
-            return m
-        return None
+            skill_overlap = len((skill_words - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
+            combined_sc = sc + skill_overlap * 25.0 + overlap_cnt * 10.0
+            if combined_sc > best_agent_score:
+                best_agent_score = combined_sc
+                best_agent = m
+        return best_agent
 
     _ELIGIBILITY_GENERIC_WORDS: Set[str] = {
         "clear", "accurate", "technically", "good", "best", "clean", "modern", "new",
@@ -575,13 +586,21 @@ class SemanticReasoner:
                 relevance_score=0.0,
             )
 
-        if "skill-router" in c_name or "skill_router" in c_name or "<rule[" in c_inst[:200]:
+        if (
+            "skill-router" in c_name
+            or "skill_router" in c_name
+            or "<rule[" in c_inst[:200]
+            or any(
+                meta_tok in c_name and meta_tok not in full_obj_words
+                for meta_tok in ("antigravity", "agy-", "token-card", "ponytail-", "ecc-guide", "gstack")
+            )
+        ):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
                 purpose_alignment="internal_router",
                 deliverable_role="none",
-                contradiction_reason="Internal routing rule is not a deliverable capability.",
+                contradiction_reason="Internal routing/meta-guide skill is not a deliverable capability.",
                 relevance_score=0.0,
             )
 
@@ -926,23 +945,29 @@ class SemanticReasoner:
         # Build merged candidate pool: whole-objective top hits + selective per-requirement hits
         for req in requirements:
             req_lower = req.text.lower()
-            strong_from_obj = []
+            req_exp: Set[str] = set(req.keywords)
+            for t in req.keywords:
+                req_exp |= stem_token(t)
+                for syn in TECHNICAL_SYNONYMS.get(t, []):
+                    req_exp.add(syn.lower())
+
+            strong_for_req = []
             for om in obj_matches:
                 if getattr(om, "resource_type", None) == ResourceType.AGENT or om.urn.endswith((":call-me", ":call_me")):
                     continue
-                req_sc = HybridSemanticRetriever.score_record(om, req_lower, req.keywords, set(req.keywords), set())
-                if req_sc >= 35.0 or (obj_scores.get(om.urn, 0.0) >= 60.0 and req_sc >= 15.0):
-                    strong_from_obj.append(om)
+                req_sc = HybridSemanticRetriever.score_record(om, req_lower, req.keywords, req_exp, set())
+                if req_sc >= 35.0:
+                    strong_for_req.append(om)
 
             req_wants_testing = any(w in req_lower for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
-            # Only scan inventory for this requirement if obj_matches didn't yield >= 2 strong hits
-            if len(strong_from_obj) >= 2 or not hasattr(inventory, "search"):
+            # Always search inventory for this requirement if obj_matches lacks a strong hit for THIS requirement
+            if len(strong_for_req) >= 1 or not hasattr(inventory, "search"):
                 merged = list(obj_matches)
             else:
                 req_matches = [
                     rm for rm in inventory.search(req.text, limit=18)
                     if not is_compatible_fn or is_compatible_fn(rm.urn, active_host)
-                ][:6]
+                ][:8]
                 merged = list(obj_matches)
                 seen_m = {m.urn for m in merged}
                 for rm in req_matches:
@@ -975,9 +1000,9 @@ class SemanticReasoner:
                 if obj_score is None:
                     obj_score = HybridSemanticRetriever.score_record(m, objective.lower(), obj_tokens, obj_exp, set())
                     obj_scores[m.urn] = obj_score
-                req_score = HybridSemanticRetriever.score_record(m, req_lower, req.keywords, set(req.keywords), set())
-                best_score = max(obj_score, req_score)
-                if best_score < HybridSemanticRetriever.MIN_ABSTAIN_THRESHOLD:
+                req_score = HybridSemanticRetriever.score_record(m, req_lower, req.keywords, req_exp, set())
+                best_score = req_score + (0.15 * obj_score if req_score > 0 else 0.0)
+                if max(obj_score, req_score) < HybridSemanticRetriever.MIN_ABSTAIN_THRESHOLD:
                     rejected.append({"urn": m.urn, "reason": f"Score {best_score:.1f} below threshold"})
                     continue
 
@@ -999,10 +1024,12 @@ class SemanticReasoner:
                     continue
                 scored_candidates.append((best_score, m))
 
-            # If lexical top-k missed a compatible skill whose structured purpose strongly aligns (>= 40.0), recover it
-            if not scored_candidates:
+            # If lexical top-k missed a compatible skill whose structured purpose aligns (>= 40.0), recover it
+            has_strong_req_cand = any(sc >= 50.0 for sc, _ in scored_candidates)
+            if not has_strong_req_cand:
+                seen_sc = {m.urn for _, m in scored_candidates}
                 for m in all_records:
-                    if getattr(m, "resource_type", None) == ResourceType.AGENT or m.urn.endswith((":call-me", ":call_me")):
+                    if m.urn in seen_sc or getattr(m, "resource_type", None) == ResourceType.AGENT or m.urn.endswith((":call-me", ":call_me")):
                         continue
                     if is_compatible_fn and not is_compatible_fn(m.urn, active_host):
                         continue
@@ -1013,7 +1040,7 @@ class SemanticReasoner:
                         requirement_text=req.text,
                         objective=objective,
                     )
-                    if elig.eligible and elig.relevance_score >= 55.0:
+                    if elig.eligible and elig.relevance_score >= 40.0:
                         scored_candidates.append((elig.relevance_score, m))
 
             # Rank by best_score descending so stronger retrieval results are never pushed out by clause order
@@ -1045,9 +1072,10 @@ class SemanticReasoner:
                         selected_by_urn[m.urn].covers_requirements.append(req.id)
                     selected_by_urn[m.urn].relevance_score = max(selected_by_urn[m.urn].relevance_score, best_score)
                 else:
-                    if req.id not in agent_cache:
-                        agent_cache[req.id] = cls._match_existing_agent(m, req, agent_records, active_host)
-                    agent_rec = agent_cache[req.id]
+                    cache_key = (req.id, m.urn)
+                    if cache_key not in agent_cache:
+                        agent_cache[cache_key] = cls._match_existing_agent(m, req, agent_records, active_host)
+                    agent_rec = agent_cache[cache_key]
                     delivs, cmds = cls._derive_deliverables_and_commands(m.name, m.description or "", [req])
                     selected_by_urn[m.urn] = CapabilitySelection(
                         urn=m.urn,

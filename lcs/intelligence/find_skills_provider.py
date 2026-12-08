@@ -490,14 +490,16 @@ class FindSkillsAcquisitionCoordinator:
         env["DO_NOT_TRACK"] = "1"
         npx_bin = self.which_fn("npx") or "npx"
         cmd = [npx_bin, "--yes", PINNED_SKILLS_CLI] + args
-        return self.run_fn(
-            cmd,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        kwargs: Dict[str, Any] = {
+            "cwd": cwd,
+            "env": env,
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+        }
+        if self.run_fn is subprocess.run:
+            kwargs["stdin"] = subprocess.DEVNULL
+        return self.run_fn(cmd, **kwargs)
 
     def acquire_candidate(
         self,
