@@ -1,0 +1,845 @@
+"""
+Regression & Integration Tests for Intelligent Skill-to-Agent Composition,
+Collective Intelligence Sync, Automatic Find Skills Integration, and Accuracy Evaluation.
+"""
+
+import os
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from lcs.config import LCSConfig
+from lcs.context import LCSContext
+from lcs.intelligence.capability_profile import classify_objective_mode, extract_capability_profile
+from lcs.intelligence.composer import SkillToAgentComposer
+from lcs.sync.contract import ProjectContractManager
+from lcs.verification.accuracy import AccuracyEvaluator
+
+
+def _write_skill(ws: str, name: str, description: str, body: str = "") -> None:
+    d = os.path.join(ws, ".agents", "skills", name)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write(f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\n{description}\n{body}\n")
+
+
+def _write_agent(ws: str, name: str, description: str) -> None:
+    d = os.path.join(ws, ".claude", "agents")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f"{name}.md"), "w", encoding="utf-8") as f:
+        f.write(f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\n{description}\n")
+
+
+class TestCollectiveIntelligenceV1(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tempdirs = []
+        self._prev_home = os.environ.get("HOME")
+
+    def tearDown(self) -> None:
+        if self._prev_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._prev_home
+        for td in self._tempdirs:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def _make_ws(self) -> str:
+        td = tempfile.mkdtemp(prefix="lcs_collective_")
+        self._tempdirs.append(td)
+        os.environ["HOME"] = td
+        return td
+
+    def _build_ctx(self, ws: str) -> LCSContext:
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        ctx = LCSContext(config=cfg, auto_migrate=True)
+        ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+        return ctx
+
+    def test_01_deep_capability_profiling_and_objective_classification(self) -> None:
+        ws = self._make_ws()
+        _write_skill(
+            ws,
+            "literature-synthesizer",
+            "Research and compare scientific literature with reliable citations.",
+            body=(
+                "## Prerequisites\n- Validated query scope\n"
+                "## Limitations\n- Do not fabricate citations\n"
+                "## Permissions\n- read_file\n- search_web\n"
+                "See scripts/cite_check.py for validation.\n"
+            ),
+        )
+        with self._build_ctx(ws) as ctx:
+            rec = next(r for r in ctx.inventory.list_all() if r.name == "literature-synthesizer")
+            prof = extract_capability_profile(rec)
+            self.assertIn("research", prof.domains)
+            self.assertTrue(prof.supports_informational)
+            self.assertIn("Validated query scope", prof.prerequisites)
+            self.assertIn("Do not fabricate citations", prof.limitations)
+            self.assertIn("scripts/cite_check.py", prof.resources)
+
+        self.assertEqual(classify_objective_mode("Research and compare SQLite WAL vs rollback journal")["mode"], "informational")
+        self.assertEqual(classify_objective_mode("Build a Python CLI tool with unittest tests")["mode"], "implementation")
+
+    def test_02_n_to_1_and_1_to_n_and_dynamic_agent_composition(self) -> None:
+        ws = self._make_ws()
+        _write_skill(ws, "api-design", "Design Python REST API schemas and endpoints.")
+        _write_skill(ws, "api-testing", "Write Python API integration tests.")
+        _write_agent(ws, "backend-specialist", "Python REST API backend and testing specialist.")
+
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            # N:1 -> two complementary skills empowering one specialist
+            plan_n1 = ctx.call_me.plan_call_me(
+                "/call-me Design Python REST API and write Python API integration tests",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["api-design"].urn, "covers_requirements": ["req-item-1"], "expected_deliverables": ["api.py"]},
+                            {"urn": by_name["api-testing"].urn, "covers_requirements": ["req-item-2"], "expected_deliverables": ["test_api.py"], "verification_commands": ["python3 test_api.py"]},
+                        ],
+                        "agent_assignments": {
+                            by_name["api-design"].urn: {"role": "backend-specialist", "agent_id": "backend-specialist"},
+                            by_name["api-testing"].urn: {"role": "backend-specialist", "agent_id": "backend-specialist"},
+                        },
+                    },
+                },
+            )
+            self.assertEqual(plan_n1["status"], "PLAN_READY")
+            comp = plan_n1["composition"]
+            self.assertIn("N:1", comp["topologies"])
+            self.assertEqual(comp["team_size"], 1)
+            self.assertEqual(len(comp["agent_team"][0]["skills"]), 2)
+            # Both steps share paired_skills
+            for st in plan_n1["steps"]:
+                self.assertEqual(len(st["paired_skills"]), 2)
+
+        # 1:N -> one skill shared across multiple collaborating agents
+        shared_urn = "urn:lcs:skill:system:research-audit"
+        steps_1n = [
+            {"step_id": "step-1", "capability_urn": shared_urn, "display_name": "research-audit", "role": "researcher", "agent_id": "researcher"},
+            {"step_id": "step-2", "capability_urn": shared_urn, "display_name": "research-audit", "role": "challenger", "agent_id": "challenger"},
+        ]
+        comp_1n = SkillToAgentComposer.compose("Verify claims", steps_1n)
+        self.assertIn("1:N", comp_1n["topologies"])
+        self.assertEqual(comp_1n["team_size"], 2)
+
+        # Dynamic native agent configuration when no matching specialist exists
+        steps_dyn = [
+            {"step_id": "step-1", "capability_urn": "urn:lcs:skill:custom:data-parser", "display_name": "data-parser", "agent_id": None, "role": "data-parser-specialist"},
+        ]
+        comp_dyn = SkillToAgentComposer.compose("Parse binary telemetry", steps_dyn)
+        self.assertEqual(comp_dyn["dynamic_agent_count"], 1)
+        self.assertTrue(steps_dyn[0]["dynamically_configured_agent"]["dynamically_configured"])
+        self.assertEqual(steps_dyn[0]["agent_composition_mode"], "dynamic_native_agent")
+
+    def test_03_collective_sync_selective_context_and_bounded_replanning(self) -> None:
+        ws = self._make_ws()
+        mgr = ProjectContractManager(ws)
+        mgr.register_component("backend", owner_role="backend-dev", files=["app.py"])
+        mgr.register_component("frontend", owner_role="frontend-dev", files=["ui.html"], dependencies=["backend"])
+        mgr.register_component("docs", owner_role="tech-writer", files=["README.md"])
+
+        # Knowledge targeted only to frontend-dev should not pollute tech-writer
+        mgr.publish_contribution(
+            contributor_role="backend-dev",
+            invocation_id="conv-backend-001",
+            kind="knowledge",
+            topic="pagination_limit",
+            payload={"max_limit": 100},
+            target_roles=["frontend-dev"],
+        )
+        self.assertEqual(len(mgr.get_relevant_context("frontend-dev")), 1)
+        self.assertEqual(len(mgr.get_relevant_context("tech-writer")), 0)
+
+        # Error affecting backend marks backend NEEDS_UPDATE and bumps contract version
+        prev_ver = mgr.version
+        mgr.publish_contribution(
+            contributor_role="challenger-qa",
+            invocation_id="conv-challenger-002",
+            kind="error",
+            topic="missing_validation",
+            payload={"detail": "Empty input crashes handler", "resolved": False},
+            affects_components=["backend"],
+        )
+        self.assertEqual(mgr.version, prev_ver + 1)
+        self.assertEqual([c["name"] for c in mgr.get_stale_components()], ["backend"])
+
+        # Adaptation with real invocation_id + evidence clears NEEDS_UPDATE
+        mgr.mark_component_adapted(
+            "backend",
+            actor_role="backend-dev",
+            invocation_id="conv-backend-adapt-003",
+            adaptation_evidence={"fixed": "Added empty input guard", "contract_version": mgr.version},
+            require_evidence=True,
+        )
+        self.assertEqual(mgr.get_stale_components(), [])
+
+        # Bounded replanning enforces MAX_REPLANS=3
+        for i in range(ProjectContractManager.MAX_REPLANS):
+            rp = mgr.record_bounded_replan(f"Adaptive fix #{i+1}", actor_role="coordinator")
+            self.assertEqual(rp["replan_index"], i + 1)
+        with self.assertRaises(ValueError):
+            mgr.record_bounded_replan("Unbounded loop", actor_role="coordinator")
+
+    def test_04_accuracy_intelligence_catches_unsupported_claims_and_errors(self) -> None:
+        # Informational objective with unsupported claim -> accuracy_verified=False
+        bad_info = AccuracyEvaluator.evaluate(
+            objective_mode="informational",
+            deliverable_verified=True,
+            orchestration_verified=True,
+            sync_verified=True,
+            informational_report={
+                "claims": [{"claim": "WAL mode is 10x faster in all cases"}],
+                "sources": [],
+                "contradictions": ["Slower on network filesystems"],
+                "uncertainty_disclosed": False,
+            },
+        )
+        self.assertFalse(bad_info["accuracy_verified"])
+        self.assertGreaterEqual(len(bad_info["issues"]), 3)
+
+        # Informational objective with evidence, sources, and disclosed uncertainty -> True
+        good_info = AccuracyEvaluator.evaluate(
+            objective_mode="informational",
+            deliverable_verified=True,
+            orchestration_verified=True,
+            sync_verified=True,
+            informational_report={
+                "claims": [{"claim": "WAL allows concurrent readers with one writer", "sources": ["sqlite.org/wal.html"]}],
+                "sources": ["sqlite.org/wal.html"],
+                "contradictions": ["Network FS caveat"],
+                "uncertainty_disclosed": True,
+            },
+        )
+        self.assertTrue(good_info["accuracy_verified"])
+
+        # Challenger error on collective board blocks implementation fulfillment until resolved
+        ws = self._make_ws()
+        _write_skill(ws, "python-cli", "Build Python CLI utility.")
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Build a Python CLI utility",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["python-cli"].urn, "covers_requirements": ["req-item-1"], "expected_deliverables": ["main.py"]}
+                        ]
+                    },
+                },
+            )
+            run_id = plan["request_id"]
+            st = plan["steps"][0]
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                invocation_id="conv-impl-001", instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            with open(os.path.join(ws, "main.py"), "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            mgr = ProjectContractManager(ws)
+            mgr.publish_contribution(
+                contributor_role="challenger-reviewer",
+                invocation_id="conv-chal-002",
+                kind="error",
+                topic="edge_case_bug",
+                payload={"resolved": False},
+            )
+            blocked = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["main.py"], workspace_root=ws)
+            self.assertFalse(blocked["accuracy_verified"])
+            self.assertFalse(blocked["objective_fulfilled"])
+
+            # Resolving the challenger error and re-verifying unblocks fulfillment
+            mgr.publish_contribution(
+                contributor_role="challenger-reviewer",
+                invocation_id="conv-chal-003",
+                kind="evidence",
+                topic="edge_case_bug_resolved",
+                payload={"resolved": True},
+            )
+            mgr.contract["collective_board"]["contributions"][0]["payload"]["resolved"] = True
+            mgr._save()
+            fixed = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["main.py"], workspace_root=ws)
+            self.assertTrue(fixed["accuracy_verified"])
+            self.assertTrue(fixed["objective_fulfilled"])
+
+    def test_05_automatic_find_skills_lifecycle_integration(self) -> None:
+        ws = self._make_ws()
+        with self._build_ctx(ws) as ctx:
+            def _fake_resolve_gaps(self_coord, objective, gaps, inventory, workspace_root, approval_callback=None):
+                # Simulate approved external skill installation into workspace
+                _write_skill(workspace_root, "parquet-exporter", "Export analytics datasets to Apache Parquet format.")
+                return {
+                    "status": "ACQUIRED",
+                    "candidates_evaluated": [{"package_spec": "acme/skills@parquet-exporter", "is_safe": True}],
+                    "acquired_skills": [{"skill": "parquet-exporter", "package_spec": "acme/skills@parquet-exporter"}],
+                    "receipts": [{"package_spec": "acme/skills@parquet-exporter", "authorization_decision": "AUTHORIZED"}],
+                }
+
+            with patch("lcs.intelligence.find_skills_provider.FindSkillsAcquisitionCoordinator.resolve_gaps", new=_fake_resolve_gaps):
+                plan = ctx.call_me.plan_call_me(
+                    "/call-me Export dataset to Apache Parquet format",
+                    workspace_root=ws,
+                    inputs={"acquisition_policy": "auto_trusted"},
+                )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            acq = plan.get("acquisition_lifecycle")
+            self.assertIsNotNone(acq)
+            self.assertTrue(acq["triggered"])
+            self.assertTrue(acq["inventory_refreshed"])
+            self.assertGreaterEqual(len(acq["integrated_step_ids"]), 1)
+
+            # Execute the acquired skill step and verify end-to-end fulfillment
+            acq_sid = acq["integrated_step_ids"][0]
+            acq_step = next(s for s in plan["steps"] if s["step_id"] == acq_sid)
+            rec_res = ctx.call_me.record_step_execution(
+                run_id=plan["request_id"],
+                step_id=acq_sid,
+                actual_role=acq_step["role"],
+                invocation_id="conv-acq-exec-001",
+                instructions_supplied=True,
+                instructions_applied=True,
+                workspace_root=ws,
+            )
+            self.assertEqual(rec_res["status"], "EXECUTION_RECORDED")
+            for df in acq_step.get("expected_deliverables") or ["parquet_exporter.py"]:
+                with open(os.path.join(ws, df), "w", encoding="utf-8") as f:
+                    f.write("# Acquired parquet exporter deliverable\n")
+            ver_acq = ctx.call_me.verify_deliverables(
+                run_id=plan["request_id"],
+                expected_files=acq_step.get("expected_deliverables") or ["parquet_exporter.py"],
+                workspace_root=ws,
+            )
+            self.assertTrue(ver_acq["orchestration_verified"])
+            self.assertTrue(ver_acq["objective_fulfilled"])
+
+    def test_06_runtime_call_me_sync_replan_and_informational_verify_cli(self) -> None:
+        import json as _json
+        from io import StringIO
+        from lcs.cli import _dispatch_cli
+
+        ws = self._make_ws()
+        _write_skill(ws, "research-synthesis", "Research and compare technical architectures with sources.")
+        _write_skill(ws, "fact-auditor", "Audit factual claims and evidence coverage.")
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Research and compare SQLite WAL mode vs rollback journal",
+                workspace_root=ws,
+                inputs={"acquisition_policy": "offline"},
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            orig_steps = len(plan["steps"])
+
+        # 1. Publish collective knowledge via CLI
+        rc_pub = _dispatch_cli("lcs", [
+            "call-me-sync", "--workspace", ws,
+            "--role", "researcher", "--invocation-id", "conv-res-001",
+            "--kind", "knowledge", "--topic", "wal_checkpoint",
+            "--payload-json", '{"finding": "WAL checkpoints require shm lock"}',
+            "--targets", "fact-auditor-specialist", "--format-json",
+        ])
+        self.assertEqual(rc_pub, 0)
+
+        # 2. Bounded replan via CLI adds a real step & bumps revision
+        with patch("sys.stdout", new=StringIO()) as out:
+            rc_rep = _dispatch_cli("lcs", [
+                "call-me-sync", "--run-id", run_id, "--workspace", ws,
+                "--replan-reason", "Add independent fact-auditor verification step",
+                "--add-capability-urn", by_name["fact-auditor"].urn,
+                "--format-json",
+            ])
+        self.assertEqual(rc_rep, 0)
+        rep_obj = _json.loads(out.getvalue())
+        self.assertEqual(rep_obj["status"], "REPLAN_APPLIED")
+        self.assertEqual(rep_obj["revision"], 1)
+        self.assertEqual(len(rep_obj["added_steps"]), 1)
+
+        # Record all steps at revision 1
+        with self._build_ctx(ws) as ctx:
+            from lcs.verification.persistence import VerificationAuditStore
+            stored = VerificationAuditStore.get_planned_run(ctx.conn, run_id)
+            self.assertEqual(len(stored["plan"]["steps"]), orig_steps + 1)
+            for st in stored["plan"]["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}-r1",
+                    instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+                )
+
+        # 3. Informational verify via CLI fails on unsupported claim and passes with evidence
+        with open(os.path.join(ws, "report.md"), "w", encoding="utf-8") as f:
+            f.write("# SQLite WAL vs Rollback Journal\nSupported comparison.\n")
+        bad_info = os.path.join(ws, "bad_info.json")
+        good_info = os.path.join(ws, "good_info.json")
+        with open(bad_info, "w", encoding="utf-8") as f:
+            _json.dump({"claims": [{"claim": "WAL is always faster"}], "sources": []}, f)
+        with open(good_info, "w", encoding="utf-8") as f:
+            _json.dump({
+                "claims": [{"claim": "WAL allows concurrent readers", "sources": ["sqlite.org/wal.html"]}],
+                "sources": ["sqlite.org/wal.html"],
+                "contradictions": ["Network FS caveat"],
+                "uncertainty_disclosed": True,
+            }, f)
+
+        rc_bad = _dispatch_cli("lcs", [
+            "call-me-verify", run_id, "--workspace", ws,
+            "--files", "report.md", "--informational-report", bad_info, "--format-json",
+        ])
+        self.assertEqual(rc_bad, 1)
+
+        rc_good = _dispatch_cli("lcs", [
+            "call-me-verify", run_id, "--workspace", ws,
+            "--files", "report.md", "--informational-report", good_info, "--format-json",
+        ])
+        self.assertEqual(rc_good, 0)
+
+    def test_07_multi_specialist_requires_collective_sync_and_n1_dynamic_consolidation(self) -> None:
+        ws = self._make_ws()
+        _write_skill(ws, "python-cli-core", "Build Python CLI commands and storage.")
+        _write_skill(ws, "python-json-export", "Build Python JSON export utilities.")
+        _write_skill(ws, "markdown-docs", "Author technical markdown documentation.")
+
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            # 1. Two same-domain engineering skills without existing agents consolidate into 1 N:1 DynamicAgentSpec
+            plan_n1 = ctx.call_me.plan_call_me(
+                "/call-me Build Python CLI commands and Python JSON export utilities",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["python-cli-core"].urn, "covers_requirements": ["req-item-1"], "expected_deliverables": ["cli.py"]},
+                            {"urn": by_name["python-json-export"].urn, "covers_requirements": ["req-item-2"], "expected_deliverables": ["export.py"]},
+                        ]
+                    },
+                },
+            )
+            self.assertEqual(plan_n1["status"], "PLAN_READY")
+            self.assertEqual(plan_n1["composition"]["team_size"], 1)
+            self.assertIn("N:1", plan_n1["composition"]["topologies"])
+            self.assertFalse(plan_n1["composition"]["requires_collective_sync"])
+
+            # 2. Multi-specialist team (engineering + documentation, team_size=2) requires collective sync
+            plan_ms = ctx.call_me.plan_call_me(
+                "/call-me Build Python CLI commands and author markdown documentation",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["python-cli-core"].urn, "covers_requirements": ["req-item-1"], "expected_deliverables": ["cli.py"]},
+                            {"urn": by_name["markdown-docs"].urn, "covers_requirements": ["req-item-2"], "expected_deliverables": ["README.md"]},
+                        ]
+                    },
+                },
+            )
+            self.assertEqual(plan_ms["status"], "PLAN_READY")
+            self.assertEqual(plan_ms["composition"]["team_size"], 2)
+            self.assertTrue(plan_ms["composition"]["requires_collective_sync"])
+
+            run_id = plan_ms["request_id"]
+            for st in plan_ms["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}", instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+                )
+            with open(os.path.join(ws, "cli.py"), "w", encoding="utf-8") as f:
+                f.write("print('cli')\n")
+            with open(os.path.join(ws, "README.md"), "w", encoding="utf-8") as f:
+                f.write("# CLI Docs\n")
+
+            # Without collective_board contribution, verify_deliverables MUST fail sync_verified
+            no_sync = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["cli.py", "README.md"], workspace_root=ws)
+            self.assertFalse(no_sync["sync_verified"])
+            self.assertFalse(no_sync["is_verified"])
+            self.assertFalse(no_sync["objective_fulfilled"])
+
+            # Publish collective contribution -> still fails until recipient receives context
+            mgr = ProjectContractManager(ws)
+            mgr.publish_contribution(
+                contributor_role=plan_ms["steps"][0]["role"],
+                invocation_id=f"conv-{plan_ms['steps'][0]['step_id']}",
+                kind="knowledge",
+                topic="cli_flags",
+                payload={"flags": ["--json", "--search"]},
+                target_roles=[plan_ms["steps"][1]["role"]],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            undelivered = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["cli.py", "README.md"], workspace_root=ws)
+            self.assertFalse(undelivered["sync_verified"])
+            self.assertFalse(undelivered["objective_fulfilled"])
+
+            # Deliver context to recipient -> now passes
+            ctx_items = mgr.get_relevant_context(
+                plan_ms["steps"][1]["role"],
+                invocation_id=f"conv-{plan_ms['steps'][1]['step_id']}",
+                record_delivery=True,
+                run_id=run_id,
+            )
+            self.assertEqual(len(ctx_items), 1)
+            with_sync = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["cli.py", "README.md"], workspace_root=ws)
+            self.assertTrue(with_sync["sync_verified"])
+            self.assertTrue(with_sync["is_verified"])
+            self.assertTrue(with_sync["objective_fulfilled"])
+
+    def test_08_real_find_skills_acquisition_evaluate_authorize_install_and_execute(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from lcs.intelligence.find_skills_provider import (
+            AcquisitionPolicy,
+            ExternalSkillCandidate,
+            FindSkillsAcquisitionCoordinator,
+        )
+
+        skill_md = (
+            "---\nname: toml-config-loader\n"
+            "description: Parse and validate TOML configuration files safely.\n---\n"
+            "# toml-config-loader\nParse and validate TOML configuration files safely.\n"
+        ).encode("utf-8")
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/markdown")
+                self.send_header("Content-Length", str(len(skill_md)))
+                self.end_headers()
+                self.wfile.write(skill_md)
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), _Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            ws = self._make_ws()
+            _write_skill(ws, "find-skills", "Discover and install external skills via skills.sh.")
+            url = f"http://127.0.0.1:{srv.server_port}/SKILL.md"
+            import subprocess
+            def _fake_run(cmd, **kw):
+                if cmd[1:] == ["--version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="v24.13.1\n", stderr="")
+                if "find" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0,
+                        stdout="trusted-org/skills@toml-config-loader  1.5K installs\nhttps://skills.sh/trusted-org/skills/toml-config-loader\n",
+                        stderr="",
+                    )
+                if "add" in cmd:
+                    cwd = kw.get("cwd") or ws
+                    target = os.path.join(cwd, ".agents", "skills", "toml-config-loader")
+                    os.makedirs(target, exist_ok=True)
+                    with open(os.path.join(target, "SKILL.md"), "wb") as f:
+                        f.write(skill_md)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Installed toml-config-loader", stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unsupported")
+
+            orig_init = FindSkillsAcquisitionCoordinator.__init__
+            def _patched_init(self_c, **kw):
+                orig_init(
+                    self_c,
+                    policy=kw.get("policy"),
+                    trusted_owners={"trusted-org"},
+                    run_fn=_fake_run,
+                    which_fn=lambda x: f"/usr/local/bin/{x}" if x in ("node", "npm", "npx") else None,
+                    fetch_skill_md_fn=lambda c: (skill_md.decode("utf-8"), url),
+                    resolve_commit_fn=lambda c: (f"https://github.com/{c.owner}/{c.repo}.git", "a" * 40),
+                    require_pinned_commit=False,
+                )
+
+            with self._build_ctx(ws) as ctx:
+                with patch("lcs.intelligence.find_skills_provider.FindSkillsAcquisitionCoordinator.__init__", new=_patched_init):
+                    plan = ctx.call_me.plan_call_me(
+                        "/call-me Parse and validate TOML configuration files safely",
+                        workspace_root=ws,
+                        inputs={
+                            "acquisition_policy": "prompt",
+                            "acquisition_approval_cb": lambda c: c.package_spec == "trusted-org/skills@toml-config-loader",
+                        },
+                    )
+                self.assertEqual(plan["status"], "PLAN_READY")
+                acq = plan.get("acquisition_lifecycle")
+                self.assertIsNotNone(acq)
+                self.assertTrue(acq["inventory_refreshed"])
+                self.assertGreaterEqual(len(acq["integrated_step_ids"]), 1)
+                self.assertTrue(os.path.isfile(os.path.join(ws, ".agents", "skills", "toml-config-loader", "SKILL.md")))
+
+                sid = acq["integrated_step_ids"][0]
+                st = next(s for s in plan["steps"] if s["step_id"] == sid)
+                ctx.call_me.record_step_execution(
+                    run_id=plan["request_id"], step_id=sid, actual_role=st["role"],
+                    invocation_id="conv-real-acq-001", instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+                )
+                for df in st.get("expected_deliverables") or ["toml_config_loader.py"]:
+                    with open(os.path.join(ws, df), "w", encoding="utf-8") as f:
+                        f.write("# TOML config loader\n")
+                ver = ctx.call_me.verify_deliverables(
+                    run_id=plan["request_id"],
+                    expected_files=st.get("expected_deliverables") or ["toml_config_loader.py"],
+                    workspace_root=ws,
+                )
+                self.assertTrue(ver["orchestration_verified"])
+                self.assertTrue(ver["objective_fulfilled"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_09_collective_sync_integrity_negative_and_positive_gates(self) -> None:
+        ws = self._make_ws()
+        # Multi-specialist workspace: backend CLI + README docs + independent review
+        for sname, desc in [
+            ("python-cli", "Implement Python CLI service in app.py"),
+            ("readme-writer", "Write README.md documentation with examples"),
+            ("code-reviewer", "Perform independent review of all deliverables"),
+        ]:
+            sdir = os.path.join(ws, ".agents", "skills", sname)
+            os.makedirs(sdir, exist_ok=True)
+            with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(f"---\nname: {sname}\ndescription: {desc}\n---\n# {sname}\n{desc}\n")
+
+        with self._build_ctx(ws) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Implement Python CLI service, write README.md documentation, and perform independent review",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["python-cli"].urn, "step_id": "step-1-cli", "role": "cli-dev", "expected_deliverables": ["app.py"]},
+                            {"urn": by_name["readme-writer"].urn, "step_id": "step-2-readme", "role": "doc-writer", "expected_deliverables": ["README.md"]},
+                            {"urn": by_name["code-reviewer"].urn, "step_id": "step-3-review", "role": "reviewer", "expected_deliverables": ["review.txt"]},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            self.assertTrue(plan["composition"]["requires_collective_sync"])
+            run_id = plan["request_id"]
+            s_cli, s_doc, s_rev = plan["steps"][0], plan["steps"][1], plan["steps"][2]
+            r_cli, r_doc, r_rev = s_cli["role"], s_doc["role"], s_rev["role"]
+            inv_cli, inv_doc, inv_rev = f"conv-{s_cli['step_id']}", f"conv-{s_doc['step_id']}", f"conv-{s_rev['step_id']}"
+
+            for st in plan["steps"]:
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"conv-{st['step_id']}", instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+                )
+            for fn in ("app.py", "README.md", "review.txt"):
+                with open(os.path.join(ws, fn), "w", encoding="utf-8") as f:
+                    f.write(f"# {fn}\n")
+
+            mgr = ProjectContractManager(ws)
+
+            # 1. Empty topic or empty payload rejected at publish_contribution AND on raw contract
+            with self.assertRaises(ValueError):
+                mgr.publish_contribution(r_cli, inv_cli, "decision", "   ", {"ok": 1})
+            with self.assertRaises(ValueError):
+                mgr.publish_contribution(r_cli, inv_cli, "decision", "schema", {})
+
+            # Inject raw token/empty contribution directly to test verification gate
+            mgr.contract.setdefault("collective_board", {"contributions": [], "replans": [], "deliveries": []})
+            mgr.contract["collective_board"]["contributions"] = [{
+                "contribution_id": "ctb-empty",
+                "contributor_role": r_cli,
+                "invocation_id": inv_cli,
+                "kind": "decision",
+                "topic": "   ",
+                "payload": {},
+                "run_id": run_id,
+                "plan_revision": 0,
+            }]
+            mgr._save()
+            v_empty = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_empty["sync_verified"])
+
+            # 2. Fabricated / mismatched invocation_id (even with matching contributor_role) -> rejected
+            mgr.contract["collective_board"]["contributions"] = [{
+                "contribution_id": "ctb-bad-inv",
+                "contributor_role": r_cli,
+                "invocation_id": inv_doc,  # belongs to doc-writer, not cli-dev!
+                "kind": "decision",
+                "topic": "cli-schema",
+                "payload": {"entrypoint": "app.py"},
+                "run_id": run_id,
+                "plan_revision": 0,
+            }]
+            mgr._save()
+            v_bad_inv = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_bad_inv["sync_verified"])
+
+            # 3. Cross-run / obsolete plan_revision -> rejected
+            mgr.contract["collective_board"]["contributions"] = [{
+                "contribution_id": "ctb-cross-run",
+                "contributor_role": r_cli,
+                "invocation_id": inv_cli,
+                "kind": "decision",
+                "topic": "cli-schema",
+                "payload": {"entrypoint": "app.py"},
+                "run_id": "req-other-run",
+                "plan_revision": 0,
+            }, {
+                "contribution_id": "ctb-old-rev",
+                "contributor_role": r_cli,
+                "invocation_id": inv_cli,
+                "kind": "decision",
+                "topic": "cli-schema",
+                "payload": {"entrypoint": "app.py"},
+                "run_id": run_id,
+                "plan_revision": 99,
+            }]
+            mgr._save()
+            v_stale_ref = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_stale_ref["sync_verified"])
+
+            # 4. Token/irrelevant contribution -> rejected
+            mgr.contract["collective_board"]["contributions"] = [{
+                "contribution_id": "ctb-token",
+                "contributor_role": r_cli,
+                "invocation_id": inv_cli,
+                "kind": "knowledge",
+                "topic": "noop",
+                "payload": {"note": "token"},
+                "run_id": run_id,
+                "plan_revision": 0,
+            }]
+            mgr._save()
+            v_token = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_token["sync_verified"])
+
+            # 5. Valid targeted contribution + automatic routing, but missing delivery to mandatory recipient -> rejected
+            mgr.contract["collective_board"]["contributions"] = []
+            mgr.contract["collective_board"]["deliveries"] = []
+            mgr._save()
+            mgr.publish_contribution(
+                contributor_role=r_cli,
+                invocation_id=inv_cli,
+                kind="decision",
+                topic="cli-schema",
+                payload={"entrypoint": "app.py", "flags": ["--json"]},
+                target_roles=[r_doc],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            v_no_deliv = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_no_deliv["sync_verified"])
+
+            # Deliver to doc-writer
+            ctx_doc = mgr.get_relevant_context(r_doc, invocation_id=inv_doc, record_delivery=True, run_id=run_id)
+            self.assertEqual(len(ctx_doc), 1)
+
+            # 6. Partial final review (missing app.py) -> rejected
+            mgr.publish_contribution(
+                contributor_role=r_rev,
+                invocation_id=inv_rev,
+                kind="evidence",
+                topic="final-review",
+                payload={"verdict": "APPROVED", "files_reviewed": ["README.md"]},
+                run_id=run_id,
+                plan_revision=0,
+            )
+            v_partial_rev = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_partial_rev["sync_verified"])
+
+            # 7. Unresolved NEEDS_UPDATE adaptation -> rejected
+            mgr.publish_contribution(
+                contributor_role=r_rev,
+                invocation_id=inv_rev,
+                kind="error",
+                topic="missing-flag",
+                payload={"detail": "app.py missing --json", "resolved": False},
+                affects_components=[s_cli["step_id"]],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            # Deliver error to cli-dev, but do not adapt yet
+            mgr.get_relevant_context(r_cli, invocation_id=inv_cli, record_delivery=True, run_id=run_id)
+            v_unadapted = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertFalse(v_unadapted["sync_verified"])
+
+            # Adapt component, resolve error, and publish complete final review with digests -> passes!
+            mgr.mark_component_adapted(s_cli["step_id"], r_cli, invocation_id=inv_cli, adaptation_evidence={"fixed": True}, require_evidence=True)
+            for c in mgr.contract["collective_board"]["contributions"]:
+                if c.get("kind") == "error":
+                    c["payload"]["resolved"] = True
+            mgr._save()
+            import hashlib
+            digests = {}
+            for fn in ("app.py", "README.md", "review.txt"):
+                with open(os.path.join(ws, fn), "rb") as fh:
+                    digests[fn] = hashlib.sha256(fh.read()).hexdigest()
+            mgr.publish_contribution(
+                contributor_role=r_rev,
+                invocation_id=inv_rev,
+                kind="evidence",
+                topic="final-review",
+                payload={"verdict": "APPROVED", "files_reviewed": ["app.py", "README.md", "review.txt"], "file_digests": digests},
+                run_id=run_id,
+                plan_revision=0,
+            )
+            v_ok = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
+            self.assertTrue(v_ok["sync_verified"])
+            self.assertTrue(v_ok["is_verified"])
+            self.assertTrue(v_ok["objective_fulfilled"])
+
+    def test_10_single_specialist_and_verification_only_no_unnecessary_sync(self) -> None:
+        ws = self._make_ws()
+        sdir = os.path.join(ws, ".agents", "skills", "solo-cli")
+        os.makedirs(sdir, exist_ok=True)
+        with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\nname: solo-cli\ndescription: Single specialist CLI task\n---\n")
+        with self._build_ctx(ws) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Build solo CLI",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["solo-cli"].urn, "step_id": "step-1-solo", "role": "solo-dev", "expected_deliverables": ["solo.py"]},
+                        ]
+                    }
+                },
+            )
+            self.assertFalse(plan["composition"]["requires_collective_sync"])
+            with open(os.path.join(ws, "solo.py"), "w", encoding="utf-8") as f:
+                f.write("print('solo')\n")
+            ctx.call_me.record_step_execution(
+                run_id=plan["request_id"], step_id=plan["steps"][0]["step_id"], actual_role=plan["steps"][0]["role"],
+                invocation_id="conv-solo-1", instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            import sys
+            ver = ctx.call_me.verify_deliverables(
+                run_id=plan["request_id"],
+                expected_files=["solo.py"],
+                verification_commands=[f"{sys.executable} solo.py"],
+                workspace_root=ws,
+            )
+            self.assertTrue(ver["sync_verified"])
+            self.assertTrue(ver["objective_fulfilled"])
+
+            # Explicit verification-only check without collective sync
+            ver_only = ctx.call_me.verify_deliverables(
+                run_id=plan["request_id"],
+                expected_files=["solo.py"],
+                verification_commands=[f"{sys.executable} solo.py"],
+                workspace_root=ws,
+                verification_only=True,
+            )
+            self.assertTrue(ver_only["sync_verified"])
+            self.assertTrue(ver_only["is_verified"])
+
+
+if __name__ == "__main__":
+    unittest.main()

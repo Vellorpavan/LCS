@@ -537,6 +537,28 @@ def test_audit_fulfillment_and_stale_receipt_on_changed_artifact(tmp_path, monke
                 instructions_applied=True,
                 workspace_root=str(tmp_path),
             )
+        if (plan_res.get("verification_criteria") or {}).get("require_collective_sync") and len(plan_res.get("steps", [])) >= 2:
+            from lcs.sync.contract import ProjectContractManager
+            mgr = ProjectContractManager(str(tmp_path))
+            steps_list = plan_res["steps"]
+            target_roles = [s["role"] for s in steps_list[1:] if s["role"] != steps_list[0]["role"]]
+            mgr.publish_contribution(
+                contributor_role=steps_list[0]["role"],
+                invocation_id=f"conv-{steps_list[0]['step_id']}",
+                kind="decision",
+                topic="cli-contract",
+                payload={"entrypoint": "python_cli.py", "tests": "test_app.py"},
+                target_roles=target_roles,
+                run_id=run_id,
+                plan_revision=0,
+            )
+            for s in steps_list[1:]:
+                mgr.get_relevant_context(
+                    s["role"],
+                    invocation_id=f"conv-{s['step_id']}",
+                    record_delivery=True,
+                    run_id=run_id,
+                )
         all_files = sorted(set(plan_files + ["python_cli.py", "test_app.py"]))
         ok = ctx.call_me.verify_deliverables(
             run_id=run_id,

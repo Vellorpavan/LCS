@@ -1119,6 +1119,96 @@ def cmd_call_me_record_step(ctx: LCSContext, args: argparse.Namespace) -> int:
     return 0 if res.get("status") == "EXECUTION_RECORDED" else 1
 
 
+def cmd_call_me_sync(ctx: LCSContext, args: argparse.Namespace) -> int:
+    """Collective intelligence board sync, selective context retrieval, and bounded replanning."""
+    from .sync.contract import ProjectContractManager
+    from .verification.persistence import VerificationAuditStore
+    workspace = getattr(args, "workspace", None) or os.getcwd()
+    mgr = ProjectContractManager(workspace)
+    active_run_id = getattr(args, "run_id", None) or mgr.contract.get("authoritative_run_id")
+
+    if getattr(args, "context_for", None):
+        inv_id = getattr(args, "invocation_id", None)
+        ctx_items = mgr.get_relevant_context(
+            args.context_for,
+            invocation_id=inv_id,
+            record_delivery=True,
+            run_id=active_run_id,
+        )
+        out = {"status": "OK", "role": args.context_for, "contract_version": mgr.version, "relevant_context": ctx_items}
+        print(json.dumps(out, indent=2) if getattr(args, "raw_json", False) else f"Relevant context for {args.context_for}: {len(ctx_items)} items (v{mgr.version})")
+        return 0
+
+    if getattr(args, "acknowledge", False):
+        role = getattr(args, "role", None) or "specialist"
+        inv_id = getattr(args, "invocation_id", None) or ""
+        try:
+            ack_res = mgr.acknowledge_context(role=role, invocation_id=inv_id, run_id=active_run_id)
+        except ValueError as exc:
+            err = {"status": "SYNC_REJECTED", "error": str(exc)}
+            print(json.dumps(err, indent=2) if getattr(args, "raw_json", False) else f"Error: {exc}")
+            return 1
+        out = {"status": "CONTEXT_ACKNOWLEDGED", **ack_res}
+        print(json.dumps(out, indent=2) if getattr(args, "raw_json", False) else f"Acknowledged {len(ack_res['acknowledged_ids'])} items for {role}")
+        return 0
+
+    if getattr(args, "replan_reason", None):
+        if not getattr(args, "run_id", None):
+            print("Error: --run-id is required for bounded replanning.", file=sys.stderr)
+            return 1
+        reassign = {}
+        for item in getattr(args, "reassign", None) or []:
+            if "=" in item:
+                k, v = item.split("=", 1)
+                reassign[k.strip()] = v.strip()
+        res = ctx.call_me.bridge.bounded_replan_plan(
+            run_id=args.run_id,
+            workspace_root=workspace,
+            reason=args.replan_reason,
+            actor_role=getattr(args, "role", None) or "coordinator",
+            add_capability_urn=getattr(args, "add_capability_urn", None),
+            reassign_roles=reassign or None,
+        )
+        print(json.dumps(res, indent=2) if getattr(args, "raw_json", False) else f"Replan status: {res.get('status')}")
+        return 0 if res.get("status") == "REPLAN_APPLIED" else 1
+
+    if getattr(args, "kind", None) and getattr(args, "topic", None):
+        role = getattr(args, "role", None) or "specialist"
+        inv_id = getattr(args, "invocation_id", None) or ""
+        payload = {}
+        if getattr(args, "payload_json", None):
+            payload = json.loads(args.payload_json)
+        plan_rev = None
+        if active_run_id and hasattr(ctx, "conn") and ctx.conn:
+            planned = VerificationAuditStore.get_planned_run(ctx.conn, active_run_id)
+            if planned and isinstance(planned.get("plan"), dict):
+                plan_rev = len(planned["plan"].get("plan_revisions") or [])
+        try:
+            entry = mgr.publish_contribution(
+                contributor_role=role,
+                invocation_id=inv_id,
+                kind=args.kind,
+                topic=args.topic,
+                payload=payload,
+                affects_components=getattr(args, "affects", None) or None,
+                target_roles=getattr(args, "targets", None) or None,
+                run_id=active_run_id,
+                plan_revision=plan_rev,
+            )
+        except ValueError as exc:
+            err = {"status": "SYNC_REJECTED", "error": str(exc)}
+            print(json.dumps(err, indent=2) if getattr(args, "raw_json", False) else f"Error: {exc}")
+            return 1
+        res = {"status": "SYNC_PUBLISHED", "contract_version": mgr.version, "contribution": entry}
+        print(json.dumps(res, indent=2) if getattr(args, "raw_json", False) else f"Published {args.kind} '{args.topic}' (v{mgr.version})")
+        return 0
+
+    stale = mgr.get_stale_components()
+    out = {"status": "OK", "contract_version": mgr.version, "stale_components": [c.get("name") for c in stale]}
+    print(json.dumps(out, indent=2))
+    return 0
+
+
 def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
     """Verifies physical deliverables, non-empty files, and automated tests."""
     run_id = args.run_id
@@ -1154,12 +1244,22 @@ def cmd_call_me_verify(ctx: LCSContext, args: argparse.Namespace) -> int:
             print(f"  [{mark}] [Tier {ev.get('tier')}] {ev.get('criterion')} -> {ev.get('details')}")
         return 0 if (receipt.get("is_verified") and receipt.get("verification_state") == "VERIFIED" and not receipt.get("is_stale")) else 1
 
+    info_report = None
+    info_path = getattr(args, "informational_report", None)
+    if info_path:
+        try:
+            info_report = json.loads(open(info_path, "r", encoding="utf-8").read())
+        except Exception as exc:
+            print(f"Error: Failed to load informational report JSON '{info_path}': {exc}", file=sys.stderr)
+            return 1
+
     res = ctx.call_me.verify_deliverables(
         run_id=run_id,
         expected_files=expected_files,
         verification_commands=verification_cmds,
         workspace_root=workspace,
         verification_only=bool(getattr(args, "verification_only", False)),
+        informational_report=info_report,
     )
 
     if getattr(args, "raw_json", False):
@@ -1755,6 +1855,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_verify.add_argument("--commands", nargs="*", help="List of automated verification commands to execute")
     sub_verify.add_argument("--inspect", action="store_true", help="Retrieve previously persisted verification receipt by run ID")
     sub_verify.add_argument("--verification-only", action="store_true", help="Verify deliverables only for an explicitly declared verification-only workflow")
+    sub_verify.add_argument("--informational-report", help="Path to JSON informational claims/sources report for AccuracyEvaluator")
     sub_verify.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_verify.set_defaults(func=cmd_call_me_verify)
 
@@ -1772,6 +1873,24 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_rec_step.add_argument("--workspace", help="Target workspace root directory")
     sub_rec_step.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_rec_step.set_defaults(func=cmd_call_me_record_step)
+
+    sub_sync = subparsers.add_parser("call-me-sync", help="Collective intelligence sync, relevant context query, and bounded replanning")
+    sub_sync.add_argument("--run-id", help="Execution run identifier")
+    sub_sync.add_argument("--workspace", help="Target workspace root directory")
+    sub_sync.add_argument("--role", help="Contributor or actor role")
+    sub_sync.add_argument("--invocation-id", help="Native specialist invocation/conversation ID")
+    sub_sync.add_argument("--kind", choices=["knowledge", "decision", "evidence", "error", "missing_expertise"], help="Contribution kind")
+    sub_sync.add_argument("--topic", help="Contribution topic")
+    sub_sync.add_argument("--payload-json", help="JSON payload string")
+    sub_sync.add_argument("--affects", nargs="*", help="Affected component names")
+    sub_sync.add_argument("--targets", nargs="*", help="Target specialist roles")
+    sub_sync.add_argument("--context-for", help="Retrieve only relevant collective context for this role")
+    sub_sync.add_argument("--acknowledge", action="store_true", help="Acknowledge delivered collective context for --role and --invocation-id")
+    sub_sync.add_argument("--replan-reason", help="Bounded replan justification")
+    sub_sync.add_argument("--add-capability-urn", help="Capability URN to add during bounded replan")
+    sub_sync.add_argument("--reassign", nargs="*", help="Reassign step_id=role pairs")
+    sub_sync.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
+    sub_sync.set_defaults(func=cmd_call_me_sync)
 
     # 'verify' alias available on both call-me and lcs
     sub_verify_alias = subparsers.add_parser("verify", help="Verify physical deliverables and automated tests on disk (alias)")
@@ -1896,7 +2015,7 @@ def main_call_me(argv: Optional[List[str]] = None) -> int:
         "status", "discover", "search", "inspect", "explain", "profile",
         "match", "params", "plan", "approve", "audit-log", "skill",
         "execute", "run", "serve-mcp", "dashboard", "call-me", "call-me-plan",
-        "call-me-reconcile", "call-me-record-step",
+        "call-me-reconcile", "call-me-record-step", "call-me-sync",
         "call-me-verify", "verify", "install-command", "uninstall-command",
         "inventory", "setup"
     }

@@ -347,24 +347,19 @@ LCS runs automated CI testing across all supported operating systems and Python 
 
 ---
 
-## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc5` Published / `v3.2.0rc6` Candidate)
+## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc6` Published / `v3.2.0rc7` Experimental Prerelease)
 
 > [!NOTE]
-> **`v3.2.0rc5` is the latest published experimental prerelease** (`c351429677027b16664af2f1ed7ad0c998704297`); `v3.2.0rc6` is the runtime integrity, orchestration, and verification closure release candidate. All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
+> **`v3.2.0rc6` is the latest prior published prerelease** (`45f255e4b4df65009649ad15e676890a93a7f8c1`); **`v3.2.0rc7` is an experimental prerelease** adding intelligent skill-to-agent composition (`N:1`, `1:N`, `DynamicAgentSpec`), collective synchronization integrity, automatic selective context routing, and independent final review binding. All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
 
-### What Is Tested vs. Pending
-- **Cross-Platform Automated Test Suite**: `v3.2.0rc5` passed the 15-job CI matrix across Ubuntu, macOS, and Windows (Python 3.10–3.14). `v3.2.0rc6` adds canonical contract identity, append-only `step_execution_history`, requirement-level browser verification, purpose-level semantic eligibility, and controlled `call-me-reconcile` regression coverage (cross-platform CI pending branch push/PR verification).
-- **Live-Verified vs. Host-Reported / Fixture-Verified Mechanisms**: Real `npx skills@1.4.4` discovery/pinned acquisition, real Playwright Chromium E2E, Antigravity subagent delegation + bidirectional contract sync (`InventoryAPI` v1 -> v2), and separate-process `--inspect` artifact-drift invalidation are **live-verified**; malicious script quarantine, symlink/traversal/oversized-file rejection, `OFFLINE` zero-subprocess blocking, and `TRUSTED_AUTO` lookalike/unresolvable-ref rejection are **fixture-verified** in automated tests. Native subagent `conversationId` evidence is host-reported rather than independently cryptographically attested by the host runtime.
-- **Deferred Performance Optimization**: In-process snapshot reuse reduces host-assisted replanning from `329s` to `0.045s` across `1,092+` capabilities, whereas separate-process CLI invocations still incur cold/warm discovery + CAS check latency (`~19s`–`114s` on `1,093` capabilities); cross-process CLI snapshot caching optimization is explicitly deferred beyond `v3.2.0rc6`.
-- **Native Host Subagent Execution vs. Fresh-Session Slash-Command Trace**: Multi-agent dispatch (`invoke_subagent`) and synchronized contract adaptation have been **demonstrated on Google Antigravity**, while a genuine fresh-session Antigravity UI `/call-me` end-to-end trace remains a manual acceptance item. Adapters for Claude Code, OpenCode, Codex, and custom hosts are **protocol/template-verified** and do not share identical native subagent APIs.
-- **External Acquisition Integrity & Confinement Limitations**:
-  - `npx skills@1.4.4 add` does not accept a commit hash argument directly; Call Me resolves and pins the 40-char commit SHA before install, fetches `SKILL.md` from that immutable commit URL, verifies `SKILL.md` digest + scans all installed files/symlinks/sizes before activation, and writes `repository` + `commit` + `content_digest` to `skills-lock.json`. This provides strong integrity binding for `SKILL.md` and pre-activation hygiene, not full OS-level sandboxing or complete supply-chain security.
-  - `DEFAULT_TRUSTED_OWNERS` (`vercel-labs`, `anthropics`, `github`, `microsoft`, `openai`) governs `TRUSTED_AUTO` auto-approval only and is **not** a guarantee of safety. `ASK` remains the default policy.
-  - Call Me enforces **application-level** security controls (canonical path confinement via `os.path.commonpath`, `os.path.islink` / `O_NOFOLLOW`, environment allowlisting) and does **not** provide OS/kernel-level sandboxing (containers, seccomp, or Seatbelt).
-- **Selection Intelligence & Benchmark Limitations**:
-  - **Local Fallback Retrieval** achieves **68.57% P@1 / 71.11% R@3** on `dataset_100_objectives.json` (77.50% P@1 / 84.17% R@3 held-out) and **44.00% P@1 / 70.00% R@3** on `dataset_fresh_eval.json` (37.78% P@1 / 66.67% R@3 held-out, 100.00% adversarial abstention).
-  - **Host-Assisted Semantic Reasoning** (`SemanticReasoner`) and **Semantic Eligibility Filtering** (`assess_semantic_eligibility`) remain bounded by the Stage A candidate window and heuristic domain matching when host reasoning is unavailable.
-- **Contract Synchronization**: Interface mutation detection, stale (`NEEDS_UPDATE`) propagation, verification blocking, and evidence-backed adaptation (`mark_component_adapted`) are enforced by `ProjectContractManager`; specialist redispatch is coordinated by the host orchestrator rather than an autonomous background daemon.
+### What Is Tested vs. Pending & Honest Limitations (`v3.2.0rc7`)
+- **Experimental Prerelease Status**: `v3.2.0rc7` is an experimental prerelease, not a stable production certification.
+- **Controlled Acceptance vs. Ordinary Entry Point**: Controlled native-host acceptance (`req-afa0560f1dfa`) demonstrated `N:1` skill composition, automatic selective context retrieval, forward/reverse contract synchronization, negative verification gate blocking on stale work, specialist adaptation, and independent final review of final deliverables (`11/11` functional tests). Ordinary installed `call-me` entry-point dispatch (`req-0859341b7f47`) has a narrower evidence scope than the controlled multi-specialist workflow, and acceptance executable paths were manually pinned where applicable.
+- **Semantic Recall & Agent Suitability**: Current semantic recall and agent suitability remain below established evaluation targets; some irrelevant capabilities can still be selected into `N:1` bundles.
+- **Live `1:N` & External Find Skills**: Live `1:N` shared-skill execution remains unestablished outside automated tests, and real external Find Skills execution is not fully demonstrated end-to-end.
+- **Host-Reported Evidence & Universal Guarantees**: Native specialist `invocation_id` evidence remains host-reported rather than independently cryptographically attested by the host runtime. Universal synchronization and host compatibility across all third-party hosts are not guaranteed.
+- **Deferred Performance Optimization**: Cold discovery optimization remains deferred beyond `v3.2.0rc7`.
+- **Confinement & Acquisition Boundaries**: Call Me enforces application-level path confinement (`os.path.commonpath`, `os.path.islink` / `O_NOFOLLOW`), not OS/kernel sandboxing; `DEFAULT_TRUSTED_OWNERS` governs `TRUSTED_AUTO` only (`ASK` remains default).
 
 ---
 
