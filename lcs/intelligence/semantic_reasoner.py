@@ -52,6 +52,8 @@ class CapabilitySelection:
     expected_deliverables: List[str] = field(default_factory=list)
     verification_commands: List[str] = field(default_factory=list)
     relevance_score: float = 0.0
+    step_id: Optional[str] = None
+    role: Optional[str] = None
 
 
 @dataclass
@@ -455,14 +457,16 @@ class SemanticReasoner:
             for mw in m_words:
                 m_stemmed |= stem_token(mw)
             overlap_cnt = len((q_exp - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
-            if sc < 15.0 and overlap_cnt < 2:
+            skill_overlap = len((skill_words - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
+            if skill_overlap < 1:
+                continue
+            if sc < 20.0 and overlap_cnt < 2:
                 continue
             if overlap_cnt == 0 and sc < 30.0:
                 continue
             unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in q_words]
             if unmatched_markers:
                 continue
-            skill_overlap = len((skill_words - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
             combined_sc = sc + skill_overlap * 25.0 + overlap_cnt * 10.0
             if combined_sc > best_agent_score:
                 best_agent_score = combined_sc
@@ -493,6 +497,8 @@ class SemanticReasoner:
         "vercel", "supabase", "netlify", "firebase", "scraper", "scraping", "crawler",
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
         "golang", "rust", "csharp", "dotnet", "ruby", "rails", "php", "laravel", "perl",
+        "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala",
+        "marketing", "campaign", "copywriter", "copywriting",
     }
     _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
@@ -819,6 +825,8 @@ class SemanticReasoner:
                     justification=item.get("justification") or just_reason,
                     expected_deliverables=delivs,
                     verification_commands=cmds,
+                    step_id=item.get("step_id"),
+                    role=item.get("role"),
                 )
             )
 

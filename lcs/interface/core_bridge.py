@@ -807,7 +807,11 @@ class LCSCoreBridge:
 
         hydrated_caps: List[HydratedCapability] = []
         hydration_errors: List[str] = []
+        seen_hydrate_urns: Set[str] = set()
         for urn in candidate_urns:
+            if urn in seen_hydrate_urns:
+                continue
+            seen_hydrate_urns.add(urn)
             try:
                 cap = self.ctx.hydration_engine.hydrate_capability(urn)
                 hydrated_caps.append(cap)
@@ -817,7 +821,7 @@ class LCSCoreBridge:
 
         if not hydrated_caps and candidate_urns:
             # Fall back to synthetic hydrated wrappers so multi-intent objectives don't collapse
-            for urn in candidate_urns:
+            for urn in dict.fromkeys(candidate_urns):
                 ident = urn.split(":")[-1]
                 synthetic_cap = HydratedCapability(
                     capability_urn=urn,
@@ -871,14 +875,28 @@ class LCSCoreBridge:
         elif initial_inputs and initial_inputs.get("expected_deliverables"):
             caller_deliverables = initial_inputs["expected_deliverables"]
 
-        selection_by_urn = {s.urn: s for s in reasoning_res.selections} if reasoning_res else {}
+        selections_by_urn: Dict[str, List[Any]] = {}
+        if reasoning_res:
+            for s in reasoning_res.selections:
+                selections_by_urn.setdefault(s.urn, []).append(s)
 
-        for idx, urn in enumerate(executable_order, start=1):
+        expanded_assignments: List[Tuple[str, Any]] = []
+        for urn in executable_order:
+            urn_sels = selections_by_urn.get(urn)
+            if urn_sels:
+                for sel in urn_sels:
+                    expanded_assignments.append((urn, sel))
+            else:
+                expanded_assignments.append((urn, None))
+
+        used_step_ids: Set[str] = set()
+        for idx, (urn, sel) in enumerate(expanded_assignments, start=1):
             cap = next((c for c in hydrated_caps if c.capability_urn == urn), None)
             cap_name = cap.name if cap else urn.split(":")[-1]
-            step_id = f"step-{idx}-{cap_name}"
+            raw_sid = (getattr(sel, "step_id", None) or "").strip() if sel else ""
+            step_id = raw_sid if (raw_sid and raw_sid not in used_step_ids) else f"step-{idx}-{cap_name}"
+            used_step_ids.add(step_id)
             phase_rank = _semantic_phase_rank(urn, cap)
-            sel = selection_by_urn.get(urn)
 
             instructions = ""
             if cap and getattr(cap, "raw_instructions", None):
@@ -920,15 +938,19 @@ class LCSCoreBridge:
             for c in step_verification_cmds:
                 all_verification_cmds_set.add(c)
 
-            assigned_role = (sel.agent_id if sel and sel.agent_id else f"{cap_name}-specialist")
+            assigned_role = (
+                (getattr(sel, "role", None) if sel else None)
+                or (sel.agent_id if sel and sel.agent_id else None)
+                or f"{cap_name}-specialist"
+            )
             step_entry = {
                 "step_id": step_id,
                 "step_index": idx,
                 "capability_urn": urn,
                 "display_name": cap_name,
                 "role": assigned_role,
-                "agent_urn": sel.agent_urn if sel else None,
-                "agent_id": sel.agent_id if sel else None,
+                "agent_urn": None if (sel and getattr(sel, "role", None) and sel.role != sel.agent_id) else (sel.agent_urn if sel else None),
+                "agent_id": (getattr(sel, "role", None) or sel.agent_id) if sel else None,
                 "agent_source": sel.agent_source if sel else None,
                 "paired_skills": sel.paired_skills if sel else [urn],
                 "covers_requirements": sel.covers_requirements if sel else [],
