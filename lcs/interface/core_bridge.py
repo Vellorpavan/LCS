@@ -157,7 +157,13 @@ class LCSCoreBridge:
                     logger.debug(f"Skill service search error: {e}")
 
             # Active caller environment for host compatibility check
-            active_host = (getattr(request, "invocation_environment", None) or getattr(request, "caller_environment", None) or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "") or "").lower()
+            active_host = (
+            (initial_inputs or {}).get("active_host")
+            or getattr(request, "invocation_environment", None)
+            or getattr(request, "caller_environment", None)
+            or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "")
+            or ""
+        ).lower()
             if not active_host and hasattr(self.ctx, "adapter_registry") and self.ctx.adapter_registry:
                 try:
                     active_host = self.ctx.adapter_registry.detect_active().kind.value.lower()
@@ -319,7 +325,13 @@ class LCSCoreBridge:
                     "completed_steps": 0, "total_steps": 0,
                     "message": "Explicit operator consent is required."}
 
-        active_host = (getattr(request, "invocation_environment", None) or getattr(request, "caller_environment", None) or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "") or "").lower()
+        active_host = (
+            (initial_inputs or {}).get("active_host")
+            or getattr(request, "invocation_environment", None)
+            or getattr(request, "caller_environment", None)
+            or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "")
+            or ""
+        ).lower()
         if not active_host and hasattr(self.ctx, "adapter_registry") and self.ctx.adapter_registry:
             try:
                 active_host = self.ctx.adapter_registry.detect_active().kind.value.lower()
@@ -713,7 +725,13 @@ class LCSCoreBridge:
                     logger.debug(f"Discovery refresh error in plan: {e}")
 
         # Determine active caller environment
-        active_host = (getattr(request, "invocation_environment", None) or getattr(request, "caller_environment", None) or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "") or "").lower()
+        active_host = (
+            (initial_inputs or {}).get("active_host")
+            or getattr(request, "invocation_environment", None)
+            or getattr(request, "caller_environment", None)
+            or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "")
+            or ""
+        ).lower()
         if not active_host and hasattr(self.ctx, "adapter_registry") and self.ctx.adapter_registry:
             try:
                 active_host = self.ctx.adapter_registry.detect_active().kind.value.lower()
@@ -1028,8 +1046,21 @@ class LCSCoreBridge:
                 "matched_specialists": [s.get("role") for s in steps if s["step_id"] in integrated_step_ids],
             }
 
-        # Construct resource-aware execution waves (serialize conflicting file ownership and cap per-wave concurrency)
-        max_concurrent_per_wave = 4
+        # Construct adaptive resource-aware execution waves (serialize conflicting file ownership)
+        cpu_count = os.cpu_count() or 4
+        host_norm = (active_host or "").strip().lower()
+        host_parallel = host_norm not in ("generic", "generic_posix", "terminal", "cli")
+        env_cap = os.environ.get("LCS_MAX_CONCURRENT_WAVES", "").strip()
+        if env_cap.isdigit() and int(env_cap) >= 1:
+            max_concurrent_per_wave = min(16, max(1, int(env_cap)))
+            concurrency_basis = f"env_override:{max_concurrent_per_wave}"
+        elif not host_parallel:
+            max_concurrent_per_wave = 1
+            concurrency_basis = f"host_sequential:{host_norm or 'unknown'}"
+        else:
+            cpu_cap = min(max(2, cpu_count // 2), 8)
+            max_concurrent_per_wave = min(cpu_cap, max(1, len(steps)))
+            concurrency_basis = f"adaptive_cpu({cpu_count})_budget({len(steps)})"
         waves: List[List[str]] = []
         file_conflict_serializations: List[Dict[str, str]] = []
         step_by_id_map = {s["step_id"]: s for s in steps}
@@ -1071,7 +1102,9 @@ class LCSCoreBridge:
             waves = [[s["step_id"]] for s in steps]
         resource_schedule = {
             "max_concurrent_per_wave": max_concurrent_per_wave,
-            "host_concurrency_supported": True,
+            "concurrency_basis": concurrency_basis,
+            "host_concurrency_supported": host_parallel,
+            "cpu_count": cpu_count,
             "wave_count": len(waves),
             "parallel_eligible_waves": [w for w in waves if len(w) >= 2],
             "file_conflict_serializations": file_conflict_serializations,
@@ -1478,6 +1511,8 @@ class LCSCoreBridge:
         attempt_phase: str = "initial",
         outcome: str = "SUCCEEDED",
         workspace_root: Optional[str] = None,
+        applied_workflow_steps: Optional[List[str]] = None,
+        resources_used: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Records actual specialist execution evidence linked to an authoritative DAG step,
@@ -1595,6 +1630,8 @@ class LCSCoreBridge:
             "instructions_hydrated": bool(target_step.get("instructions")),
             "instructions_supplied": bool(instructions_supplied),
             "instructions_applied": bool(instructions_applied),
+            "applied_workflow_steps": list(applied_workflow_steps) if applied_workflow_steps is not None else None,
+            "resources_used": list(resources_used) if resources_used is not None else None,
             "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         step_hist.append(record)

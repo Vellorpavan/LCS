@@ -454,6 +454,12 @@ class CallMeInterface:
                         if not (rec.get("instructions_hydrated") and rec.get("instructions_supplied") and rec.get("instructions_applied")):
                             orchestration_failures.append(f"Step '{sid}' lacks hydrated/supplied/applied skill workflow evidence.")
                             continue
+                        if rec.get("applied_workflow_steps") is not None and not rec.get("applied_workflow_steps"):
+                            orchestration_failures.append(f"Step '{sid}' recorded empty applied_workflow_steps.")
+                            continue
+                        if rec.get("resources_used") is not None and not rec.get("resources_used"):
+                            orchestration_failures.append(f"Step '{sid}' recorded empty resources_used despite declared resource tracking.")
+                            continue
                         if p_created_dt is not None and rec.get("recorded_at"):
                             try:
                                 rec_dt = _dt.datetime.fromisoformat(str(rec.get("recorded_at")).replace("Z", "+00:00"))
@@ -881,6 +887,8 @@ class CallMeInterface:
         attempt_phase: str = "initial",
         outcome: str = "SUCCEEDED",
         workspace_root: Optional[str] = None,
+        applied_workflow_steps: Optional[List[str]] = None,
+        resources_used: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Records specialist execution evidence linked to an authoritative DAG step."""
         return self.bridge.record_step_execution(
@@ -895,5 +903,7 @@ class CallMeInterface:
             attempt_phase=attempt_phase,
             outcome=outcome,
             workspace_root=workspace_root,
+            applied_workflow_steps=applied_workflow_steps,
+            resources_used=resources_used,
         )
 

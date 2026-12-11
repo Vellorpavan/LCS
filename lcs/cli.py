@@ -1109,6 +1109,8 @@ def cmd_call_me_record_step(ctx: LCSContext, args: argparse.Namespace) -> int:
         attempt_phase=getattr(args, "phase", "initial") or "initial",
         outcome=getattr(args, "outcome", "SUCCEEDED") or "SUCCEEDED",
         workspace_root=getattr(args, "workspace", None) or os.getcwd(),
+        applied_workflow_steps=getattr(args, "workflow_steps", None),
+        resources_used=getattr(args, "resources_used", None),
     )
     if getattr(args, "raw_json", False):
         print(json.dumps(res, indent=2))
@@ -1871,6 +1873,8 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_rec_step.add_argument("--instructions-supplied", action="store_true", help="Mark hydrated skill instructions as supplied")
     sub_rec_step.add_argument("--instructions-applied", action="store_true", help="Mark supplied instructions as applied")
     sub_rec_step.add_argument("--workspace", help="Target workspace root directory")
+    sub_rec_step.add_argument("--workflow-steps", nargs="*", help="Applied skill workflow steps")
+    sub_rec_step.add_argument("--resources-used", nargs="*", help="Skill scripts/templates/references actually used")
     sub_rec_step.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_rec_step.set_defaults(func=cmd_call_me_record_step)
 

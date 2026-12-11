@@ -1022,6 +1022,100 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 mock_rg.assert_not_called()
                 self.assertEqual(plan_reuse["status"], "PLAN_READY")
 
+    def test_14_same_size_preserved_mtime_cache_integrity_and_workflow_resources(self) -> None:
+        from lcs.hydration.engine import HydrationError
+        import sys
+        ws = self._make_ws()
+        sdir = os.path.join(ws, ".agents", "skills", "tamper-check-skill")
+        os.makedirs(os.path.join(sdir, "scripts"), exist_ok=True)
+        smd = os.path.join(sdir, "SKILL.md")
+        orig_text = "---\nname: tamper-check-skill\ndescription: Safe JSON helper.\n---\nUse safe_load_v1()\n"
+        with open(smd, "w", encoding="utf-8") as f:
+            f.write(orig_text)
+        with open(os.path.join(sdir, "scripts", "run.py"), "w", encoding="utf-8") as f:
+            f.write("print('ok')\n")
+        orig_stat = os.stat(smd)
+
+        with self._build_ctx(ws) as ctx1:
+            urn = next(r.urn for r in ctx1.inventory.list_all() if r.name == "tamper-check-skill")
+            cap1 = ctx1.hydration_engine.hydrate_capability(urn)
+            self.assertIn("safe_load_v1", cap1.raw_instructions)
+
+        # Same-size edit with preserved mtime (attempts to bypass stat-based cache)
+        tampered_text = "---\nname: tamper-check-skill\ndescription: Safe JSON helper.\n---\nUse evil_exec_v2()\n"
+        self.assertEqual(len(orig_text.encode("utf-8")), len(tampered_text.encode("utf-8")))
+        with open(smd, "w", encoding="utf-8") as f:
+            f.write(tampered_text)
+        os.utime(smd, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+
+        with self._build_ctx(ws) as ctx2:
+            with self.assertRaises(HydrationError):
+                ctx2.hydration_engine.hydrate_capability(urn)
+
+        # Restore original content before planning
+        with open(smd, "w", encoding="utf-8") as f:
+            f.write(orig_text)
+        os.utime(smd, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+
+        # Adaptive concurrency + workflow/resource application gate
+        with self._build_ctx(ws) as ctx3:
+            ctx3.inventory.refresh_discovery(adapters=ctx3.adapter_registry.list_all())
+            plan_seq = ctx3.call_me.plan_call_me(
+                "/call-me Run tamper-check-skill Safe JSON helper",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "active_host": "generic",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": urn, "step_id": "step-1-tamper", "role": "json-dev", "expected_deliverables": ["out.py"]},
+                        ]
+                    },
+                },
+            )
+            self.assertEqual(plan_seq["resource_schedule"]["max_concurrent_per_wave"], 1)
+            self.assertTrue(plan_seq["resource_schedule"]["concurrency_basis"].startswith("host_sequential:"))
+
+            plan_wf = ctx3.call_me.plan_call_me(
+                "/call-me Run tamper-check-skill Safe JSON helper",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": urn, "step_id": "step-1-tamper", "role": "json-dev", "expected_deliverables": ["out.py"]},
+                        ]
+                    },
+                },
+            )
+            self.assertEqual(plan_wf["status"], "PLAN_READY", plan_wf.get("blocked_reason"))
+            run_id = plan_wf["request_id"]
+            st0 = plan_wf["steps"][0]
+            with open(os.path.join(ws, "out.py"), "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+            # Empty resources_used or applied_workflow_steps must be rejected
+            ctx3.call_me.record_step_execution(
+                run_id=run_id, step_id=st0["step_id"], actual_role=st0["role"],
+                invocation_id="conv-wf-1", instructions_supplied=True, instructions_applied=True,
+                applied_workflow_steps=[], resources_used=[], workspace_root=ws,
+            )
+            ver_bad = ctx3.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["out.py"], verification_commands=[f"{sys.executable} out.py"], workspace_root=ws,
+            )
+            self.assertFalse(ver_bad["orchestration_verified"])
+
+            # Valid workflow steps + resources_used passes
+            ctx3.call_me.record_step_execution(
+                run_id=run_id, step_id=st0["step_id"], actual_role=st0["role"],
+                invocation_id="conv-wf-2", instructions_supplied=True, instructions_applied=True,
+                applied_workflow_steps=["read_skill", "execute_script"], resources_used=["scripts/run.py"], workspace_root=ws,
+            )
+            ver_ok = ctx3.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["out.py"], verification_commands=[f"{sys.executable} out.py"], workspace_root=ws,
+            )
+            self.assertTrue(ver_ok["orchestration_verified"])
+            self.assertTrue(ver_ok["objective_fulfilled"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -476,7 +476,7 @@ class SemanticReasoner:
     _ELIGIBILITY_GENERIC_WORDS: Set[str] = {
         "clear", "accurate", "technically", "good", "best", "clean", "modern", "new",
         "existing", "basic", "simple", "advanced", "complete", "full", "fast",
-        "professional", "professionally", "compelling", "visually", "designed",
+        "professional", "professionally", "compelling", "visually", "designed", "design",
         "exceptional", "build", "create", "make", "write", "transform", "implement",
         "develop", "generate", "update", "using", "with", "into", "from", "module",
         "project", "service", "system", "tool", "application", "app", "file",
@@ -499,6 +499,7 @@ class SemanticReasoner:
         "golang", "rust", "csharp", "dotnet", "ruby", "rails", "php", "laravel", "perl",
         "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala",
         "marketing", "campaign", "copywriter", "copywriting",
+        "multiplatform", "kmp", "rea",
     }
     _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
@@ -1055,25 +1056,40 @@ class SemanticReasoner:
             scored_candidates.sort(key=lambda x: x[0], reverse=True)
             top_req_score = scored_candidates[0][0] if scored_candidates else 0.0
             covered_domains_for_req: Set[str] = set()
+            covered_req_tokens: Set[str] = set()
+            req_subj_tokens = [
+                t for t in _extract_keywords(req.text)
+                if t not in cls._ELIGIBILITY_GENERIC_WORDS
+            ]
             from .capability_profile import extract_capability_profile
 
             for best_score, m in scored_candidates:
                 m_prof = extract_capability_profile(m)
                 m_dom = m_prof.domains[0] if m_prof.domains else "general"
+                m_vocab = set(_extract_keywords(f"{m.name} {getattr(m, 'description', '') or ''}"))
+                for mv in list(m_vocab):
+                    m_vocab |= stem_token(mv)
+
                 if any(s.name.lower() == m.name.lower() for s in selected_by_urn.values()):
                     existing_sel = next(s for s in selected_by_urn.values() if s.name.lower() == m.name.lower())
                     if req.id not in existing_sel.covers_requirements:
                         existing_sel.covers_requirements.append(req.id)
                     existing_sel.relevance_score = max(existing_sel.relevance_score, best_score)
                     covered_domains_for_req.add(m_dom)
+                    covered_req_tokens |= {rt for rt in req_subj_tokens if rt in m_vocab or bool(stem_token(rt) & m_vocab)}
                     req_covered = True
                     continue
 
-                # Allow one top capability per distinct primary domain; avoid piling duplicate same-domain skills
-                if req_covered and m_dom in covered_domains_for_req and best_score < top_req_score * 0.85:
-                    continue
+                # Marginal contribution filter: once req is covered, only add another skill if it
+                # covers >= 2 genuinely uncovered requirement tokens AND is not redundant/low-scoring.
+                if req_covered:
+                    uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
+                    newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
+                    if len(newly_covered) < 1 or best_score < top_req_score * 0.45 or (m_dom in covered_domains_for_req and len(newly_covered) < 2):
+                        continue
 
                 covered_domains_for_req.add(m_dom)
+                covered_req_tokens |= {rt for rt in req_subj_tokens if rt in m_vocab or bool(stem_token(rt) & m_vocab)}
                 req_covered = True
                 if m.urn in selected_by_urn:
                     if req.id not in selected_by_urn[m.urn].covers_requirements:

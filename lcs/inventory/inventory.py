@@ -126,6 +126,7 @@ class UnifiedCapabilityInventory:
             return self.get_inventory_summary()
 
         self._batch_mode = True
+        self._pending_attest_ifaces: Set[str] = set()
         try:
             with self.conn:
                 # 1b. Ingest packaged starter skills if available
@@ -164,6 +165,13 @@ class UnifiedCapabilityInventory:
                             self._scan_capability_root(custom_root, "custom")
         finally:
             self._batch_mode = False
+            if self.iface_service and getattr(self, "_pending_attest_ifaces", None):
+                for _iurn in sorted(self._pending_attest_ifaces):
+                    try:
+                        self.iface_service.attest_interface(_iurn)
+                    except Exception:
+                        pass
+                self._pending_attest_ifaces.clear()
 
         # 3. Perform live reachability probes and dependency completeness checks
         self._evaluate_operational_states()
@@ -1239,10 +1247,13 @@ class UnifiedCapabilityInventory:
                     """, (bnd_id2, iface_urn, cap_ref_urn, raw_digest, now_iso))
 
                 if self.iface_service:
-                    try:
-                        self.iface_service.attest_interface(iface_urn)
-                    except Exception:
-                        pass
+                    if self._batch_mode and hasattr(self, "_pending_attest_ifaces"):
+                        self._pending_attest_ifaces.add(iface_urn)
+                    else:
+                        try:
+                            self.iface_service.attest_interface(iface_urn)
+                        except Exception:
+                            pass
         except Exception as e:
             logger.debug(f"Failed to persist capability '{record.urn}' to db: {e}", exc_info=True)
 
