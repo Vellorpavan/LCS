@@ -158,12 +158,11 @@ class LCSCoreBridge:
 
             # Active caller environment for host compatibility check
             active_host = (
-            (initial_inputs or {}).get("active_host")
-            or getattr(request, "invocation_environment", None)
-            or getattr(request, "caller_environment", None)
-            or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "")
-            or ""
-        ).lower()
+                getattr(request, "invocation_environment", None)
+                or getattr(request, "caller_environment", None)
+                or (request.provenance.get("env") if hasattr(request, "provenance") and isinstance(request.provenance, dict) else "")
+                or ""
+            ).lower()
             if not active_host and hasattr(self.ctx, "adapter_registry") and self.ctx.adapter_registry:
                 try:
                     active_host = self.ctx.adapter_registry.detect_active().kind.value.lower()

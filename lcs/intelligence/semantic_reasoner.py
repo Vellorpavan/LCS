@@ -451,6 +451,17 @@ class SemanticReasoner:
                 continue
             if active_host and "antigravity" in active_host and m.urn.startswith("urn:lcs:agent:opencode"):
                 continue
+            m_name_tokens = set(re.split(r"[^a-z0-9_+#]+", m_name))
+            contradictory = m_name_tokens & cls._CONTRADICTORY_DOMAIN_MARKERS
+            if contradictory:
+                if req is not None:
+                    req_toks = set(re.split(r"[^a-z0-9_+#.-]+", req.text.lower()))
+                    for rt in list(req_toks):
+                        req_toks |= stem_token(rt)
+                    if not (contradictory & req_toks):
+                        continue
+                elif not (contradictory & (q_words | q_exp)):
+                    continue
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())
             m_words = set(re.split(r"[^a-z0-9_+#.-]+", f"{m_name} {getattr(m, 'description', '')}".lower()))
             m_stemmed = set(m_words)
@@ -497,7 +508,7 @@ class SemanticReasoner:
         "vercel", "supabase", "netlify", "firebase", "scraper", "scraping", "crawler",
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
         "golang", "rust", "csharp", "dotnet", "ruby", "rails", "php", "laravel", "perl",
-        "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala",
+        "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala", "django",
         "marketing", "campaign", "copywriter", "copywriting",
         "multiplatform", "kmp", "rea",
     }
