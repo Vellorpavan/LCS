@@ -451,15 +451,41 @@ class CallMeInterface:
                         if not inv_id or len(inv_id) < 4 or inv_id.lower() in {"placeholder", "fake", "dummy", "none", "null", "n/a", "todo", "tbd", "unknown", "mock", "mock-id"}:
                             orchestration_failures.append(f"Step '{sid}' has invalid invocation_id '{inv_id}'.")
                             continue
+                        if st.get("capability_urn") and rec.get("capability_urn") != st.get("capability_urn"):
+                            orchestration_failures.append(f"Step '{sid}' capability mismatch ({rec.get('capability_urn')} != {st.get('capability_urn')}).")
+                            continue
+                        if st.get("source_digest") and rec.get("source_digest") != st.get("source_digest"):
+                            orchestration_failures.append(f"Step '{sid}' source_digest mismatch.")
+                            continue
                         if not (rec.get("instructions_hydrated") and rec.get("instructions_supplied") and rec.get("instructions_applied")):
                             orchestration_failures.append(f"Step '{sid}' lacks hydrated/supplied/applied skill workflow evidence.")
                             continue
-                        if rec.get("applied_workflow_steps") is not None and not rec.get("applied_workflow_steps"):
+                        req_wf = [str(w).strip().lower() for w in (st.get("required_workflow_steps") or []) if str(w).strip()]
+                        rec_wf = rec.get("applied_workflow_steps")
+                        if rec_wf is not None and not rec_wf:
                             orchestration_failures.append(f"Step '{sid}' recorded empty applied_workflow_steps.")
                             continue
-                        if rec.get("resources_used") is not None and not rec.get("resources_used"):
+                        if req_wf:
+                            rec_wf_norm = {str(w).strip().lower() for w in (rec_wf or []) if str(w).strip()}
+                            if not rec_wf_norm or not (set(req_wf) & rec_wf_norm):
+                                orchestration_failures.append(
+                                    f"Step '{sid}' applied_workflow_steps {sorted(rec_wf_norm)} did not satisfy required workflow steps {req_wf}."
+                                )
+                                continue
+                        req_res = [str(r).strip().lower() for r in (st.get("required_resources") or []) if str(r).strip()]
+                        rec_res = rec.get("resources_used")
+                        if rec_res is not None and not rec_res:
                             orchestration_failures.append(f"Step '{sid}' recorded empty resources_used despite declared resource tracking.")
                             continue
+                        if req_res:
+                            rec_res_norm = {str(r).strip().lower() for r in (rec_res or []) if str(r).strip()}
+                            rec_res_bases = {os.path.basename(r) for r in rec_res_norm}
+                            req_res_bases = {os.path.basename(r) for r in req_res}
+                            if not rec_res_norm or not ((set(req_res) & rec_res_norm) or (req_res_bases & rec_res_bases)):
+                                orchestration_failures.append(
+                                    f"Step '{sid}' resources_used {sorted(rec_res_norm)} did not match required resources {req_res}."
+                                )
+                                continue
                         if p_created_dt is not None and rec.get("recorded_at"):
                             try:
                                 rec_dt = _dt.datetime.fromisoformat(str(rec.get("recorded_at")).replace("Z", "+00:00"))

@@ -960,10 +960,23 @@ class LCSCoreBridge:
                 or (sel.agent_id if sel and sel.agent_id else None)
                 or f"{cap_name}-specialist"
             )
+            inv_rec = self.ctx.inventory.get_by_urn(urn) if hasattr(self.ctx, "inventory") and self.ctx.inventory else None
+            source_digest = getattr(cap, "raw_content_digest", None) or getattr(inv_rec, "raw_content_digest", None)
+            hd_item = next(
+                (
+                    h for h in ((host_decision or {}).get("selected_capabilities") or [])
+                    if isinstance(h, dict) and (h.get("step_id") == step_id or h.get("urn") == urn)
+                ),
+                {},
+            )
+            req_wf_steps = [str(x).strip() for x in (hd_item.get("required_workflow_steps") or []) if str(x).strip()]
+            req_resources = [str(x).strip() for x in (hd_item.get("required_resources") or []) if str(x).strip()]
+
             step_entry = {
                 "step_id": step_id,
                 "step_index": idx,
                 "capability_urn": urn,
+                "source_digest": source_digest,
                 "display_name": cap_name,
                 "role": assigned_role,
                 "agent_urn": None if (sel and getattr(sel, "role", None) and sel.role != sel.agent_id) else (sel.agent_urn if sel else None),
@@ -973,6 +986,8 @@ class LCSCoreBridge:
                 "covers_requirements": sel.covers_requirements if sel else [],
                 "selection_reason": sel.justification if sel else "Direct candidate selection",
                 "instructions": instructions,
+                "required_workflow_steps": req_wf_steps,
+                "required_resources": req_resources,
                 "expected_deliverables": step_deliverables,
                 "verification_criteria": step_verification_cmds,
                 "phase_rank": phase_rank,
@@ -1616,6 +1631,7 @@ class LCSCoreBridge:
             "contract_version": contract_version,
             "step_id": step_id,
             "capability_urn": target_step.get("capability_urn"),
+            "source_digest": target_step.get("source_digest"),
             "planned_role": planned_role,
             "planned_agent_id": planned_agent_id,
             "planned_agent_source": target_step.get("agent_source"),

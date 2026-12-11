@@ -1116,6 +1116,89 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             self.assertTrue(ver_ok["orchestration_verified"])
             self.assertTrue(ver_ok["objective_fulfilled"])
 
+    def test_15_required_workflow_resource_binding_and_batch_attestation_integrity(self) -> None:
+        import sys
+        ws = self._make_ws()
+        sdir = os.path.join(ws, ".agents", "skills", "bound-wf-skill")
+        os.makedirs(os.path.join(sdir, "scripts"), exist_ok=True)
+        with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\nname: bound-wf-skill\ndescription: Workflow bound helper.\n---\nRun scripts/run.py\n")
+        with open(os.path.join(sdir, "scripts", "run.py"), "w", encoding="utf-8") as f:
+            f.write("print('ok')\n")
+
+        with self._build_ctx(ws) as ctx:
+            urn = next(r.urn for r in ctx.inventory.list_all() if r.name == "bound-wf-skill")
+            # Confirm batch discovery populated interface_declarations and interface_capability_bindings
+            bnd_cnt = ctx.conn.execute(
+                "SELECT COUNT(*) FROM interface_capability_bindings WHERE capability_urn = ?;",
+                (urn,),
+            ).fetchone()[0]
+            self.assertGreaterEqual(bnd_cnt, 1)
+            # Explicit attest_interface still succeeds on batch-discovered bindings
+            att = ctx.iface_service.attest_interface("urn:lcs:interface:mcp.antigravity:v1")
+            self.assertTrue(att.attestation_id.startswith("att_"))
+
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Execute bound-wf-skill workflow",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {
+                                "urn": urn,
+                                "step_id": "step-1-bound",
+                                "role": "wf-dev",
+                                "expected_deliverables": ["out.py"],
+                                "required_workflow_steps": ["read_skill", "execute_script"],
+                                "required_resources": ["scripts/run.py"],
+                            }
+                        ]
+                    },
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY", plan.get("blocked_reason"))
+            st0 = plan["steps"][0]
+            self.assertTrue(st0.get("source_digest"))
+            run_id = plan["request_id"]
+            with open(os.path.join(ws, "out.py"), "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            # Missing workflow/resources (None) must fail when required
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st0["step_id"], actual_role=st0["role"],
+                invocation_id="conv-bound-1", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            ver_missing = ctx.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["out.py"], verification_commands=[f"{sys.executable} out.py"], workspace_root=ws,
+            )
+            self.assertFalse(ver_missing["orchestration_verified"])
+
+            # Unrelated workflow/resources must fail
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st0["step_id"], actual_role=st0["role"],
+                invocation_id="conv-bound-2", instructions_supplied=True, instructions_applied=True,
+                applied_workflow_steps=["unrelated_step"], resources_used=["other.py"], workspace_root=ws,
+            )
+            ver_unrel = ctx.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["out.py"], verification_commands=[f"{sys.executable} out.py"], workspace_root=ws,
+            )
+            self.assertFalse(ver_unrel["orchestration_verified"])
+
+            # Matching workflow/resources + source_digest passes
+            rec_ok = ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st0["step_id"], actual_role=st0["role"],
+                invocation_id="conv-bound-3", instructions_supplied=True, instructions_applied=True,
+                applied_workflow_steps=["execute_script"], resources_used=["scripts/run.py"], workspace_root=ws,
+            )
+            self.assertEqual(rec_ok["record"]["source_digest"], st0["source_digest"])
+            ver_ok = ctx.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["out.py"], verification_commands=[f"{sys.executable} out.py"], workspace_root=ws,
+            )
+            self.assertTrue(ver_ok["orchestration_verified"])
+            self.assertTrue(ver_ok["objective_fulfilled"])
+
 
 if __name__ == "__main__":
     unittest.main()
