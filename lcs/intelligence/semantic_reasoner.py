@@ -472,22 +472,32 @@ class SemanticReasoner:
                 continue
             if active_host and "antigravity" in active_host and m.urn.startswith("urn:lcs:agent:opencode"):
                 continue
-            m_name_tokens = set(re.split(r"[^a-z0-9_+#]+", m_name))
-            contradictory = m_name_tokens & cls._CONTRADICTORY_DOMAIN_MARKERS
-            if contradictory:
-                if req is not None:
-                    req_toks = set(re.split(r"[^a-z0-9_+#.-]+", req.text.lower()))
-                    for rt in list(req_toks):
-                        req_toks |= stem_token(rt)
-                    if not (contradictory & req_toks):
-                        continue
-                elif not (contradictory & (q_words | q_exp)):
-                    continue
 
-            # Permission / read-only restriction check
+            # Permission, tool-restriction & specialist responsibility gates
             agent_prof = extract_capability_profile(m)
-            if agent_prof.read_only and needs_write:
+            if (agent_prof.read_only or agent_prof.restricted_write) and needs_write:
                 continue
+            if agent_prof.responsibility == "error_resolution" and not (
+                req_tokens & {"fix", "debug", "error", "errors", "fail", "failing", "failed", "broken", "crash", "resolve", "troubleshoot"}
+            ):
+                continue
+            if agent_prof.responsibility == "spec_extraction" and not (
+                req_tokens & {"spec", "specs", "openspec", "brownfield"}
+            ):
+                continue
+
+            # Contextual framework/domain check (with ambiguous-word corroboration)
+            m_name_tokens = set(re.split(r"[^a-z0-9_+#]+", m_name))
+            req_toks_ctx = set(req_tokens)
+            for rt in list(req_toks_ctx):
+                req_toks_ctx |= stem_token(rt)
+            skill_ctx_lower = f"{getattr(skill_record, 'name', '')} {getattr(skill_record, 'description', '')} {str(getattr(skill_record, 'raw_content', '') or '')[:1200]}".lower()
+            name_contradictory = m_name_tokens & cls._CONTRADICTORY_DOMAIN_MARKERS
+            if name_contradictory:
+                if not (name_contradictory & req_toks_ctx):
+                    continue
+                if "rust" in name_contradictory and not any(a in f"{req_lower} {skill_ctx_lower}" for a in ("cargo", "rustc", "crate", "clippy", "cargo.toml")):
+                    continue
 
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())
             m_words = set(re.split(r"[^a-z0-9_+#.-]+", f"{m_name} {getattr(m, 'description', '')}".lower()))
@@ -502,7 +512,7 @@ class SemanticReasoner:
                 continue
             if overlap_cnt == 0 and sc < 30.0:
                 continue
-            unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in q_words]
+            unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in req_toks_ctx]
             if unmatched_markers:
                 continue
             combined_sc = sc + skill_overlap * 25.0 + overlap_cnt * 10.0
@@ -826,7 +836,10 @@ class SemanticReasoner:
                     agent_rec = None
             if not agent_rec:
                 cov_reqs = [r for r in requirements if r.id in (item.get("covers_requirements") or [])]
-                agent_rec = cls._match_existing_agent(rec, cov_reqs[0] if cov_reqs else None, agent_records, active_host)
+                req_ctx = cov_reqs[0] if cov_reqs else (
+                    requirements[0] if requirements else RequirementItem(id="obj", text=objective, kind="general", keywords=_extract_keywords(objective))
+                )
+                agent_rec = cls._match_existing_agent(rec, req_ctx, agent_records, active_host)
 
             # Validate paired skills
             valid_paired: List[str] = []
@@ -1124,7 +1137,7 @@ class SemanticReasoner:
                 if req_covered:
                     uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
                     newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
-                    if len(newly_covered) < 1 or best_score < top_req_score * 0.45 or (m_dom in covered_domains_for_req and len(newly_covered) < 2):
+                    if len(newly_covered) < 2 or best_score < top_req_score * 0.80 or m_dom in covered_domains_for_req:
                         continue
 
                 covered_domains_for_req.add(m_dom)
@@ -1191,7 +1204,7 @@ class SemanticReasoner:
             if not elig.eligible:
                 continue
             if om.urn not in selected_by_urn and not any(s.name.lower() == om.name.lower() for s in selected_by_urn.values()):
-                req0 = requirements[0] if requirements else None
+                req0 = requirements[0] if requirements else RequirementItem(id="obj", text=objective, kind="general", keywords=_extract_keywords(objective))
                 agent_rec = agent_cache.get(req0.id) if req0 and req0.id in agent_cache else cls._match_existing_agent(om, req0, agent_records, active_host)
                 delivs, cmds = cls._derive_deliverables_and_commands(om.name, om.description or "", [req0] if req0 else [])
                 selected_by_urn[om.urn] = CapabilitySelection(

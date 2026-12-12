@@ -1391,6 +1391,91 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 self.assertFalse(v_stale_rev["is_verified"])
                 self.assertFalse(v_stale_rev["orchestration_verified"])
 
+    def test_17_contextual_specialist_intelligence_and_selection_rationale(self) -> None:
+        ws = self._make_ws()
+        skills = [
+            ("python-scaffold", "Scaffold Python CLI module and entry point."),
+            ("test-collaboration", "Write unit tests and pre-delivery test evidence."),
+            ("blender-materials", "Author Blender PBR shader materials with metallic, roughness, and weathered rust textures."),
+            ("database-migrations", "Design PostgreSQL database migrations (supports Django, Alembic, and raw SQL)."),
+        ]
+        for sn, sd in skills:
+            sd_dir = os.path.join(ws, ".agents", "skills", sn)
+            os.makedirs(sd_dir, exist_ok=True)
+            with open(os.path.join(sd_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(f"---\nname: {sn}\ndescription: {sd}\n---\n# {sn}\n{sd}\n")
+
+        agents = [
+            ("rag-pipeline-reviewer", "Reviews RAG pipelines, vector stores, and evaluation coverage.", "Read, Grep, Glob", "Use Bash only for read-only inspection commands; never write, delete, or transmit files."),
+            ("django-build-resolver", "Django/Python build, migration, and dependency error resolution specialist. Use when Django setup or startup fails.", "Read, Write, Edit, Bash", "You DO NOT refactor or rewrite code — you fix the error only."),
+            ("spec-miner", "Extracts behavioral specs from existing codebases for OpenSpec. Produces Requirement and Invariant test anchors.", "Read, Grep, Glob, Bash, Write", "Write may only create openspec/specs/<capability>/spec.md. Bash must stay read-only."),
+            ("rust-build-resolver", "Rust build, compilation, and dependency error resolution specialist. Fixes cargo build errors and Cargo.toml problems.", "Read, Write, Edit, Bash", "Diagnose cargo build errors."),
+            ("django-reviewer", "Expert Django code reviewer specializing in ORM and migration safety.", "Read, Grep, Glob, Bash", "Focus on Django models and migrations."),
+            ("python-cli-dev", "Builds Python CLI modules and writes Python unit tests.", "Read, Write, Edit, Bash", "General Python CLI implementation and testing."),
+        ]
+        adir = os.path.join(ws, ".agents", "agents")
+        os.makedirs(adir, exist_ok=True)
+        for an, ad, atools, abody in agents:
+            with open(os.path.join(adir, f"{an}.md"), "w", encoding="utf-8") as f:
+                f.write(f"---\nname: {an}\ndescription: {ad}\ntools: {atools}\n---\n{abody}\n")
+
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            from lcs.intelligence.semantic_reasoner import SemanticReasoner, RequirementItem
+            agent_recs = [r for r in ctx.inventory.list_all() if "agent" in str(r.resource_type).lower()]
+
+            # 1. Python CLI scaffold must NOT match django-build-resolver
+            m1 = SemanticReasoner._match_existing_agent(
+                by_name["python-scaffold"],
+                RequirementItem(id="r1", text="Build Python CLI habit tracker utility", kind="implementation", keywords=["python", "cli", "habit", "tracker"]),
+                agent_recs, active_host="antigravity",
+            )
+            self.assertIsNotNone(m1)
+            self.assertNotEqual(m1.name, "django-build-resolver")
+
+            # 2. Unit-test implementation must NOT match rag-pipeline-reviewer or spec-miner
+            m2 = SemanticReasoner._match_existing_agent(
+                by_name["test-collaboration"],
+                RequirementItem(id="r2", text="Write unit tests for Python CLI utility", kind="testing", keywords=["unit", "tests", "python", "cli"]),
+                agent_recs, active_host="antigravity",
+            )
+            self.assertIsNotNone(m2)
+            self.assertNotIn(m2.name, ("rag-pipeline-reviewer", "spec-miner"))
+
+            # 3. Blender PBR rust-texture materials must NOT match rust-build-resolver
+            m3 = SemanticReasoner._match_existing_agent(
+                by_name["blender-materials"],
+                RequirementItem(id="r3", text="Author Blender PBR materials with rust texture", kind="implementation", keywords=["blender", "pbr", "materials", "rust", "texture"]),
+                agent_recs, active_host="antigravity",
+            )
+            if m3 is not None:
+                self.assertNotEqual(m3.name, "rust-build-resolver")
+
+            # 4. PostgreSQL migrations must NOT match django-reviewer
+            m4 = SemanticReasoner._match_existing_agent(
+                by_name["database-migrations"],
+                RequirementItem(id="r4", text="Design PostgreSQL database migrations", kind="implementation", keywords=["postgresql", "database", "migrations"]),
+                agent_recs, active_host="antigravity",
+            )
+            if m4 is not None:
+                self.assertNotEqual(m4.name, "django-reviewer")
+
+            # 5. Traceable selection_rationale on planned steps
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Author Blender PBR materials with rust texture",
+                workspace_root=ws,
+                inputs={"acquisition_policy": "offline"},
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            for st in plan["steps"]:
+                self.assertIn("selection_rationale", st)
+                rat = st["selection_rationale"]
+                self.assertTrue(rat.get("requirements"))
+                self.assertTrue(rat.get("skill_expertise"))
+                self.assertTrue(rat.get("specialist_mission"))
+                self.assertTrue(rat.get("permissions_and_tools"))
+                self.assertTrue(rat.get("eligibility_reason"))
+
 
 if __name__ == "__main__":
     unittest.main()

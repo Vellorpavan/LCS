@@ -33,6 +33,9 @@ class CapabilityProfile:
     workflow_obligation_reason: str = ""
     declared_tools: List[str] = field(default_factory=list)
     read_only: bool = False
+    restricted_write: bool = False
+    responsibility: str = "general"
+    context_anchors: List[str] = field(default_factory=list)
     related_capabilities: List[str] = field(default_factory=list)
     supports_informational: bool = False
     supports_implementation: bool = False
@@ -56,6 +59,9 @@ class CapabilityProfile:
             "workflow_obligation_reason": self.workflow_obligation_reason,
             "declared_tools": self.declared_tools,
             "read_only": self.read_only,
+            "restricted_write": self.restricted_write,
+            "responsibility": self.responsibility,
+            "context_anchors": self.context_anchors,
             "related_capabilities": self.related_capabilities,
             "supports_informational": self.supports_informational,
             "supports_implementation": self.supports_implementation,
@@ -132,6 +138,38 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         )
     )
     read_only = explicit_ro or (bool(declared_tools) and not has_write_tool and any(t.lower() in {"read", "grep", "glob", "read_file"} for t in declared_tools))
+    restricted_write = read_only or any(
+        phrase in raw_lower
+        for phrase in (
+            "write` may only create",
+            "write may only create",
+            "bash` must stay read-only",
+            "bash must stay read-only",
+            "writes outside",
+            "you do not refactor or rewrite",
+            "fix the error only",
+        )
+    )
+
+    desc_name_lower = f"{name} {desc}".lower()
+    if any(p in desc_name_lower for p in ("error resolution", "build error", "when rust builds fail", "when django setup or startup fails", "fixes cargo build", "fixes pip/poetry")) or "you do not refactor or rewrite" in raw_lower:
+        responsibility = "error_resolution"
+    elif any(p in desc_name_lower for p in ("extracts behavioral specs", "openspec", "brownfield project to spec-driven")):
+        responsibility = "spec_extraction"
+    elif any(p in desc_name_lower for p in ("code reviewer", "reviews ", "audits ", "security reviewer")):
+        responsibility = "review"
+    else:
+        responsibility = "general"
+
+    # Extract corroborating technical context anchors from description/instructions (for ambiguous-term disambiguation)
+    _anchor_candidates = (
+        "cargo", "rustc", "crate", "clippy", "borrow checker",
+        "django", "manage.py", "collectstatic", "runserver", "drf",
+        "ragas", "vector store", "chunking", "embedding", "retrieval-augmented",
+        "openspec", "brownfield", "pytest", "unittest", "fastapi", "react", "typescript",
+        "blender", "pbr", "shader", "mesh", "postgresql", "sqlite", "sqlalchemy",
+    )
+    context_anchors = [a for a in _anchor_candidates if a in combined]
 
     # Extract mandatory vs conditional workflow steps from full instructions
     workflow_steps: List[str] = []
@@ -209,6 +247,9 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         workflow_obligation_reason=workflow_obligation_reason,
         declared_tools=declared_tools,
         read_only=read_only,
+        restricted_write=restricted_write,
+        responsibility=responsibility,
+        context_anchors=context_anchors,
         related_capabilities=related,
         supports_informational="research" in domains or any(w in combined for w in ("explain", "summarize", "compare", "investigate", "evaluate")),
         supports_implementation="engineering" in domains,

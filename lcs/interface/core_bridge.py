@@ -988,6 +988,12 @@ class LCSCoreBridge:
             else:
                 req_resources = []
 
+            agent_inv_rec = None
+            if sel and getattr(sel, "agent_urn", None) and hasattr(self.ctx, "inventory") and self.ctx.inventory:
+                agent_inv_rec = self.ctx.inventory.get_by_urn(sel.agent_urn)
+            agent_prof_step = _extract_prof(agent_inv_rec) if agent_inv_rec else None
+            is_dyn_step = not bool(sel and getattr(sel, "agent_id", None))
+
             step_entry = {
                 "step_id": step_id,
                 "step_index": idx,
@@ -1001,6 +1007,24 @@ class LCSCoreBridge:
                 "paired_skills": sel.paired_skills if sel else [urn],
                 "covers_requirements": sel.covers_requirements if sel else [],
                 "selection_reason": sel.justification if sel else "Direct candidate selection",
+                "selection_rationale": {
+                    "requirements": list(sel.covers_requirements) if sel and sel.covers_requirements else ["objective"],
+                    "skill_expertise": step_prof.purpose if step_prof else cap_name,
+                    "specialist_mission": (
+                        agent_prof_step.purpose if agent_prof_step
+                        else f"Dynamic native specialist configured from '{cap_name}' instructions and resources"
+                    ),
+                    "permissions_and_tools": (
+                        list(agent_prof_step.declared_tools)
+                        if (agent_prof_step and agent_prof_step.declared_tools)
+                        else ["read_file", "write_file", "edit_file", "run_command"]
+                    ),
+                    "eligibility_reason": sel.justification if sel else "Direct candidate selection",
+                    "dynamic_formation_reason": (
+                        "No existing installed agent passed domain, mission, and permission suitability; dynamically configured task-specific native specialist."
+                        if is_dyn_step else None
+                    ),
+                },
                 "instructions": instructions,
                 "required_workflow_steps": req_wf_steps,
                 "required_resources": req_resources,
