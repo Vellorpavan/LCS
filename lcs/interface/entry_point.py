@@ -601,6 +601,7 @@ class CallMeInterface:
             exec_recs_eval = (p_obj_eval or {}).get("step_execution_records") or {}
             recorded_inv_to_role: Dict[str, str] = {}
             recorded_roles: set = set()
+            role_latest_exec_dt: Dict[str, _dt.datetime] = {}
             latest_non_review_dt = None
             planned_roles = {
                 st.get("role") for st in p_steps_eval
@@ -622,6 +623,13 @@ class CallMeInterface:
                         if inv and arole:
                             recorded_inv_to_role[inv] = arole
                             recorded_roles.add(arole)
+                        if arole and rec.get("recorded_at"):
+                            try:
+                                rdt_role = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
+                                if arole not in role_latest_exec_dt or rdt_role > role_latest_exec_dt[arole]:
+                                    role_latest_exec_dt[arole] = rdt_role
+                            except Exception:
+                                pass
                         if "review" not in str(sid or "").lower() and rec.get("recorded_at"):
                             try:
                                 rdt = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
@@ -676,15 +684,28 @@ class CallMeInterface:
                     "Multi-specialist plan requires at least one valid, non-empty collective_board contribution bound to a recorded specialist invocation_id at the current run and plan_revision."
                 )
             else:
-                # Verify mandatory recipients received applicable context
-                delivered_pairs = {
-                    (d.get("contribution_id"), d.get("role"))
-                    for d in collective_deliveries
-                    if isinstance(d, dict)
-                    and d.get("contribution_id")
-                    and d.get("role")
-                    and (not d.get("run_id") or d.get("run_id") == run_id)
-                }
+                # Verify mandatory recipients received and consumed applicable context
+                delivered_pairs = set()
+                for d in collective_deliveries:
+                    if not isinstance(d, dict):
+                        continue
+                    d_cid = d.get("contribution_id")
+                    d_role = d.get("role")
+                    d_inv = str(d.get("invocation_id") or "").strip()
+                    if not d_cid or not d_role:
+                        continue
+                    if d.get("run_id") and d.get("run_id") != run_id:
+                        continue
+                    if d.get("ack_provenance") in ("coordinator_post_completion", "delivery_only"):
+                        continue
+                    if d.get("delivery_state") == "DELIVERED":
+                        continue
+                    if d_inv and recorded_inv_to_role.get(d_inv) != d_role:
+                        continue
+                    if not d_inv:
+                        continue
+                    delivered_pairs.add((d_cid, d_role))
+
                 for c in valid_collective_contribs:
                     cid = c.get("contribution_id")
                     c_role = c.get("contributor_role")
@@ -699,7 +720,7 @@ class CallMeInterface:
                     missing_deliv = sorted(r for r in mandatory_recipients if (cid, r) not in delivered_pairs)
                     if missing_deliv:
                         sync_failures.append(
-                            f"Contribution '{cid}' ({c.get('topic')}) was not delivered to mandatory recipients: {missing_deliv}"
+                            f"Contribution '{cid}' ({c.get('topic')}) was not delivered/consumed by mandatory recipients with valid invocation binding: {missing_deliv}"
                         )
 
                 # Independent final review integrity check
@@ -765,6 +786,51 @@ class CallMeInterface:
                     "Multi-specialist collective synchronization check",
                     False,
                     details="; ".join(sync_failures),
+                )
+
+        # Mandatory Independent Review Gate
+        ind_rev = (p_obj_eval or {}).get("independent_review") if isinstance(p_obj_eval, dict) else None
+        if isinstance(ind_rev, dict) and ind_rev.get("required") and not is_explicit_verification_only:
+            rev_failures: List[str] = []
+            if ind_rev.get("status") != "COMPLETED":
+                rev_failures.append(f"Required independent review is incomplete (status={ind_rev.get('status')}).")
+            else:
+                dec = str(ind_rev.get("decision") or "").upper()
+                if dec not in ("APPROVE", "APPROVE_WITH_CONDITIONS"):
+                    rev_failures.append(f"Independent review rejected deliverables (decision={dec}).")
+                if ind_rev.get("plan_revision", 0) != p_rev_eval:
+                    rev_failures.append(f"Independent review is at stale plan_revision={ind_rev.get('plan_revision')} (expected {p_rev_eval}).")
+                rev_digs = ind_rev.get("reviewed_digests") or {}
+                if not isinstance(rev_digs, dict) or not rev_digs:
+                    rev_failures.append("Independent review lacks reviewed_digests.")
+                else:
+                    for ef in (expected_files or []):
+                        if ef not in rev_digs:
+                            rev_failures.append(f"Independent review did not cover '{ef}'.")
+                        else:
+                            ef_path = os.path.join(actual_ws, str(ef))
+                            if os.path.isfile(ef_path):
+                                with open(ef_path, "rb") as _efh:
+                                    import hashlib as _hl
+                                    actual_ef_dig = _hl.sha256(_efh.read()).hexdigest()
+                                if rev_digs.get(ef) != actual_ef_dig:
+                                    rev_failures.append(f"Independent review for '{ef}' is stale (digest mismatch).")
+            if rev_failures:
+                orchestration_verified = False
+                res.is_verified = False
+                res.state = VerificationState.FAILED
+                res.add_evidence(
+                    EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                    "Independent final review integrity check",
+                    False,
+                    details="; ".join(rev_failures),
+                )
+            else:
+                res.add_evidence(
+                    EvidenceTier.TIER_4_CONTRACT_COMPLIANCE,
+                    "Independent final review integrity check",
+                    True,
+                    details=f"Independent review '{ind_rev.get('invocation_id')}' ({ind_rev.get('reviewer_role')}) approved current deliverable digests.",
                 )
 
         accuracy_evaluation = AccuracyEvaluator.evaluate(
@@ -931,5 +997,26 @@ class CallMeInterface:
             workspace_root=workspace_root,
             applied_workflow_steps=applied_workflow_steps,
             resources_used=resources_used,
+        )
+
+    def record_independent_review(
+        self,
+        run_id: str,
+        reviewer_role: str,
+        invocation_id: str,
+        reviewed_files: List[str],
+        decision: str = "APPROVE",
+        findings: Optional[List[str]] = None,
+        workspace_root: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Records independent final review bound to current deliverable digests."""
+        return self.bridge.record_independent_review(
+            run_id=run_id,
+            reviewer_role=reviewer_role,
+            invocation_id=invocation_id,
+            reviewed_files=reviewed_files,
+            decision=decision,
+            findings=findings,
+            workspace_root=workspace_root,
         )
 

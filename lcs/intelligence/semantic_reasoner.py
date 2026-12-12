@@ -430,6 +430,9 @@ class SemanticReasoner:
         """Finds the best matching existing installed AGENT for a capability/requirement."""
         if not agent_records:
             return None
+        from .capability_profile import extract_capability_profile
+
+        skill_prof = extract_capability_profile(skill_record)
         query_parts = [getattr(skill_record, "name", ""), getattr(skill_record, "description", "")]
         if req:
             query_parts.append(req.text)
@@ -443,6 +446,24 @@ class SemanticReasoner:
                 q_exp.add(syn.lower())
         q_words = set(re.split(r"[^a-z0-9_+#.-]+", query.lower()))
         skill_words = set(_extract_keywords(f"{getattr(skill_record, 'name', '')} {getattr(skill_record, 'description', '')}"))
+
+        req_lower = (req.text if req else query).lower()
+        req_tokens = set(re.split(r"[^a-z0-9_+#.-]+", req_lower))
+        _author_verbs = {"build", "create", "write", "implement", "scaffold", "generate", "add", "develop", "fix", "modify", "update"}
+        _review_verbs = {"review", "audit", "inspect", "analyze", "evaluate", "assess"}
+        needs_write = bool(req_tokens & _author_verbs) and not (bool(req_tokens & _review_verbs) and not bool(req_tokens & _author_verbs))
+
+        _role_suffixes = {
+            "specialist", "reviewer", "architect", "engineer", "developer", "builder",
+            "auditor", "analyzer", "optimizer", "guide", "assistant", "expert", "lead",
+            "consultant", "ops", "orchestrator", "coordinator", "runner", "debugger",
+            "tester", "researcher", "evaluator", "collector", "checker",
+        }
+        _generic_overlap_stop = cls._ELIGIBILITY_GENERIC_WORDS | {
+            "review", "reviewer", "evaluation", "evaluate", "evidence", "pipeline",
+            "audit", "check", "quality", "coverage", "analysis", "analyze", "best", "practices",
+        }
+
         best_agent = None
         best_agent_score = -1.0
         for m in agent_records:
@@ -462,13 +483,19 @@ class SemanticReasoner:
                         continue
                 elif not (contradictory & (q_words | q_exp)):
                     continue
+
+            # Permission / read-only restriction check
+            agent_prof = extract_capability_profile(m)
+            if agent_prof.read_only and needs_write:
+                continue
+
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())
             m_words = set(re.split(r"[^a-z0-9_+#.-]+", f"{m_name} {getattr(m, 'description', '')}".lower()))
             m_stemmed = set(m_words)
             for mw in m_words:
                 m_stemmed |= stem_token(mw)
-            overlap_cnt = len((q_exp - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
-            skill_overlap = len((skill_words - cls._ELIGIBILITY_GENERIC_WORDS) & (m_stemmed - cls._ELIGIBILITY_GENERIC_WORDS))
+            overlap_cnt = len((q_exp - _generic_overlap_stop) & (m_stemmed - _generic_overlap_stop))
+            skill_overlap = len((skill_words - _generic_overlap_stop) & (m_stemmed - _generic_overlap_stop))
             if skill_overlap < 1:
                 continue
             if sc < 20.0 and overlap_cnt < 2:
@@ -511,6 +538,7 @@ class SemanticReasoner:
         "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala", "django",
         "marketing", "campaign", "copywriter", "copywriting",
         "multiplatform", "kmp", "rea",
+        "rag", "ragas", "embedding", "embeddings", "chunking", "vector", "blockchain",
     }
     _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",

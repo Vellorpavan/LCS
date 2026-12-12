@@ -1121,6 +1121,26 @@ def cmd_call_me_record_step(ctx: LCSContext, args: argparse.Namespace) -> int:
     return 0 if res.get("status") == "EXECUTION_RECORDED" else 1
 
 
+def cmd_call_me_record_review(ctx: LCSContext, args: argparse.Namespace) -> int:
+    """Records independent final review evidence bound to deliverable digests."""
+    res = ctx.call_me.record_independent_review(
+        run_id=args.run_id,
+        reviewer_role=args.reviewer_role,
+        invocation_id=args.invocation_id,
+        reviewed_files=list(args.files or []),
+        decision=args.decision,
+        findings=list(getattr(args, "findings", None) or []),
+        workspace_root=getattr(args, "workspace", None) or os.getcwd(),
+    )
+    if getattr(args, "raw_json", False):
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"Independent review status: {res.get('status')} (run_id={res.get('run_id')})")
+        if res.get("error"):
+            print(f"Error: {res.get('error')}", file=sys.stderr)
+    return 0 if res.get("status") == "REVIEW_RECORDED" else 1
+
+
 def cmd_call_me_sync(ctx: LCSContext, args: argparse.Namespace) -> int:
     """Collective intelligence board sync, selective context retrieval, and bounded replanning."""
     from .sync.contract import ProjectContractManager
@@ -1861,6 +1881,17 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_verify.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
     sub_verify.set_defaults(func=cmd_call_me_verify)
 
+    sub_rec_rev = subparsers.add_parser("call-me-record-review", help="Record independent final review bound to deliverable digests")
+    sub_rec_rev.add_argument("run_id", help="Execution run identifier")
+    sub_rec_rev.add_argument("--reviewer-role", required=True, help="Independent reviewer role")
+    sub_rec_rev.add_argument("--invocation-id", required=True, help="Native independent reviewer invocation/conversation ID")
+    sub_rec_rev.add_argument("--files", nargs="+", required=True, help="Reviewed deliverable file paths")
+    sub_rec_rev.add_argument("--decision", choices=["APPROVE", "APPROVE_WITH_CONDITIONS", "BLOCK", "REJECT"], default="APPROVE")
+    sub_rec_rev.add_argument("--findings", nargs="*", help="Review findings summary")
+    sub_rec_rev.add_argument("--workspace", help="Workspace root directory")
+    sub_rec_rev.add_argument("--format-json", dest="raw_json", action="store_true", help="Output JSON response")
+    sub_rec_rev.set_defaults(func=cmd_call_me_record_review)
+
     sub_rec_step = subparsers.add_parser("call-me-record-step", help="Record specialist execution evidence for an authoritative DAG step")
     sub_rec_step.add_argument("run_id", help="Execution run identifier")
     sub_rec_step.add_argument("--step-id", required=True, help="Authoritative DAG step identifier")
@@ -2019,7 +2050,7 @@ def main_call_me(argv: Optional[List[str]] = None) -> int:
         "status", "discover", "search", "inspect", "explain", "profile",
         "match", "params", "plan", "approve", "audit-log", "skill",
         "execute", "run", "serve-mcp", "dashboard", "call-me", "call-me-plan",
-        "call-me-reconcile", "call-me-record-step", "call-me-sync",
+        "call-me-reconcile", "call-me-record-step", "call-me-record-review", "call-me-sync",
         "call-me-verify", "verify", "install-command", "uninstall-command",
         "inventory", "setup"
     }

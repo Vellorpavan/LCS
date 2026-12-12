@@ -27,6 +27,12 @@ class CapabilityProfile:
     limitations: List[str] = field(default_factory=list)
     permissions: List[str] = field(default_factory=list)
     resources: List[str] = field(default_factory=list)
+    executable_resources: List[str] = field(default_factory=list)
+    workflow_steps: List[str] = field(default_factory=list)
+    conditional_steps: List[str] = field(default_factory=list)
+    workflow_obligation_reason: str = ""
+    declared_tools: List[str] = field(default_factory=list)
+    read_only: bool = False
     related_capabilities: List[str] = field(default_factory=list)
     supports_informational: bool = False
     supports_implementation: bool = False
@@ -44,6 +50,12 @@ class CapabilityProfile:
             "limitations": self.limitations,
             "permissions": self.permissions,
             "resources": self.resources,
+            "executable_resources": self.executable_resources,
+            "workflow_steps": self.workflow_steps,
+            "conditional_steps": self.conditional_steps,
+            "workflow_obligation_reason": self.workflow_obligation_reason,
+            "declared_tools": self.declared_tools,
+            "read_only": self.read_only,
             "related_capabilities": self.related_capabilities,
             "supports_informational": self.supports_informational,
             "supports_implementation": self.supports_implementation,
@@ -94,8 +106,71 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     limitations = _extract_section_bullets(raw, ("limitation", "constraint", "caveat", "not for", "when not"))
     permissions = _extract_section_bullets(raw, ("permission", "security", "access", "tool"))
 
-    # Extract referenced resource paths or scripts
+    # Parse frontmatter tools & read-only / execution restrictions from full instructions
+    declared_tools: List[str] = []
+    if raw.lstrip().startswith("---"):
+        fm_end = raw.find("\n---", 3)
+        if fm_end != -1:
+            fm_block = raw[3:fm_end]
+            for fm_line in fm_block.splitlines():
+                if fm_line.strip().lower().startswith("tools:"):
+                    raw_tools = fm_line.split(":", 1)[1].strip().strip("[]")
+                    declared_tools = [t.strip().strip("\"'") for t in raw_tools.split(",") if t.strip()]
+                    break
+
+    raw_lower = raw.lower()
+    has_write_tool = any(t.lower() in {"write", "edit", "multiedit", "create", "patch", "write_file", "edit_file"} for t in declared_tools)
+    explicit_ro = any(
+        phrase in raw_lower
+        for phrase in (
+            "read-only inspection",
+            "only for read-only",
+            "never write, delete",
+            "do not modify files",
+            "must not write or modify",
+            "read-only specialist",
+        )
+    )
+    read_only = explicit_ro or (bool(declared_tools) and not has_write_tool and any(t.lower() in {"read", "grep", "glob", "read_file"} for t in declared_tools))
+
+    # Extract mandatory vs conditional workflow steps from full instructions
+    workflow_steps: List[str] = []
+    conditional_steps: List[str] = []
+    _cond_markers = ("optional", "if applicable", "when needed", "if available", "if requested", "only if", "may optionally")
+    in_wf_section = False
+    in_cond_section = False
+    for line in raw.splitlines():
+        st = line.strip()
+        if st.startswith("#"):
+            hdr = st.lstrip("#").strip()
+            hdr_l = hdr.lower()
+            in_cond_section = any(cm in hdr_l for cm in _cond_markers)
+            in_wf_section = any(h in hdr_l for h in ("workflow", "execution", "procedure", "steps", "how to", "protocol"))
+            if re.match(r"^step\s+\d+\b", hdr_l) and not in_cond_section:
+                workflow_steps.append(hdr[:120])
+            continue
+        is_numbered = bool(re.match(r"^\d+\.\s+", st))
+        if in_wf_section and (is_numbered or st.startswith(("-", "*"))):
+            item = re.sub(r"^(?:\d+\.|[-*])\s+", "", st).strip()
+            if not item:
+                continue
+            if in_cond_section or any(cm in item.lower() for cm in _cond_markers):
+                conditional_steps.append(item[:140])
+            else:
+                workflow_steps.append(item[:140])
+    workflow_steps = workflow_steps[:6]
+    conditional_steps = conditional_steps[:6]
+
+    # Extract referenced resource paths or scripts; distinguish executable scripts from passive references
     resources = sorted(set(re.findall(r"\b(?:scripts|references|assets|templates)/[A-Za-z0-9_./-]+\b", raw)))[:10]
+    executable_resources = [
+        rp for rp in resources
+        if rp.startswith("scripts/") or rp.endswith((".py", ".sh", ".bash", ".js", ".ts"))
+    ]
+    if workflow_steps or executable_resources:
+        workflow_obligation_reason = f"derived_from_instructions(steps={len(workflow_steps)}, exec_resources={len(executable_resources)})"
+    else:
+        workflow_obligation_reason = "declarative_guidance_only: no mandatory workflow steps or executable scripts declared"
     related = sorted(set(re.findall(r"\burn:lcs:[a-z0-9_:.-]+\b", raw)))[:10]
 
     domains: Set[str] = set(tags + cats)
@@ -128,6 +203,12 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         limitations=limitations,
         permissions=permissions,
         resources=resources,
+        executable_resources=executable_resources,
+        workflow_steps=workflow_steps,
+        conditional_steps=conditional_steps,
+        workflow_obligation_reason=workflow_obligation_reason,
+        declared_tools=declared_tools,
+        read_only=read_only,
         related_capabilities=related,
         supports_informational="research" in domains or any(w in combined for w in ("explain", "summarize", "compare", "investigate", "evaluate")),
         supports_implementation="engineering" in domains,

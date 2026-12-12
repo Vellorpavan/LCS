@@ -1199,6 +1199,198 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             self.assertTrue(ver_ok["orchestration_verified"])
             self.assertTrue(ver_ok["objective_fulfilled"])
 
+    def test_16_generalized_suitability_workflow_derivation_review_and_sync_chronology(self) -> None:
+        import sys
+        ws = self._make_ws()
+        # 1. Domain-incompatible & read-only agents vs compatible skill
+        sdir = os.path.join(ws, ".agents", "skills", "cli-unittest-workflow")
+        os.makedirs(os.path.join(sdir, "scripts"), exist_ok=True)
+        os.makedirs(os.path.join(sdir, "references"), exist_ok=True)
+        with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(
+                "---\nname: cli-unittest-workflow\ndescription: Write and run Python CLI unit tests.\n---\n"
+                "# CLI Unit Test Workflow\n\n## Workflow\n"
+                "1. Implement unit tests\n"
+                "2. Run scripts/run_tests.py\n"
+                "3. Optional: update references/notes.md if requested\n"
+            )
+        with open(os.path.join(sdir, "scripts", "run_tests.py"), "w", encoding="utf-8") as f:
+            f.write("print('ok')\n")
+        with open(os.path.join(sdir, "references", "notes.md"), "w", encoding="utf-8") as f:
+            f.write("# Notes\n")
+
+        sdir2 = os.path.join(ws, ".agents", "skills", "cli-code-builder")
+        os.makedirs(sdir2, exist_ok=True)
+        with open(os.path.join(sdir2, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\nname: cli-code-builder\ndescription: Build Python CLI module.\n---\n# Builder\n")
+
+        # Read-only RAG reviewer + unseen IoT firmware auditor must NOT be assigned
+        adir = os.path.join(ws, ".agents", "agents")
+        os.makedirs(adir, exist_ok=True)
+        with open(os.path.join(adir, "rag-pipeline-reviewer.md"), "w", encoding="utf-8") as f:
+            f.write(
+                "---\nname: rag-pipeline-reviewer\ndescription: Reviews RAG pipelines, vector stores, and evaluation coverage.\ntools: Read, Grep, Glob\n---\n"
+                "Use Bash only for read-only inspection commands; never write, delete, or transmit files.\n"
+            )
+        with open(os.path.join(adir, "iot-firmware-auditor.md"), "w", encoding="utf-8") as f:
+            f.write(
+                "---\nname: iot-firmware-auditor\ndescription: Audits embedded IoT firmware and RTOS unit tests.\ntools: Read, Grep\n---\n"
+                "Read-only inspection.\n"
+            )
+        with open(os.path.join(adir, "python-cli-engineer.md"), "w", encoding="utf-8") as f:
+            f.write(
+                "---\nname: python-cli-engineer\ndescription: Builds Python CLI modules and unit tests.\ntools: Read, Write, Edit, Bash\n---\n"
+                "Python CLI specialist.\n"
+            )
+
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            from lcs.intelligence.semantic_reasoner import SemanticReasoner, RequirementItem
+            agents = [r for r in ctx.inventory.list_all() if "agent" in str(r.resource_type).lower()]
+            matched = SemanticReasoner._match_existing_agent(
+                by_name["cli-unittest-workflow"],
+                RequirementItem(id="req-1", text="Write and run Python CLI unit tests", kind="testing", keywords=["python", "cli", "unit", "tests"]),
+                agents,
+                active_host="antigravity",
+            )
+            self.assertIsNotNone(matched)
+            self.assertNotIn(matched.name, ("rag-pipeline-reviewer", "iot-firmware-auditor"))
+
+            # Autonomous substantive multi-specialist plan derives workflow obligations + independent_review
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Build Python CLI module cli_app.py and write unit tests test_cli_app.py",
+                workspace_root=ws,
+                inputs={"acquisition_policy": "offline"},
+            )
+            self.assertEqual(plan["status"], "PLAN_READY", plan.get("blocked_reason"))
+            wf_step = next((s for s in plan["steps"] if "unittest" in s["capability_urn"]), None)
+            if wf_step:
+                self.assertTrue(wf_step["required_workflow_steps"])
+                self.assertIn("scripts/run_tests.py", wf_step["required_resources"])
+                self.assertFalse(any("references/notes.md" in r for r in wf_step["required_resources"]))
+                self.assertFalse(any("Optional" in w for w in wf_step["required_workflow_steps"]))
+
+            # Test independent review + post-completion sync rejection using explicit 2-specialist plan
+            ws2 = self._make_ws()
+            for sn, sd in [
+                ("cli-code-builder", "Build Python CLI module."),
+                ("cli-unittest-workflow", "Write and run pytest unit tests and verification."),
+                ("readme-docs", "Write README.md documentation with examples."),
+            ]:
+                sd_dir = os.path.join(ws2, ".agents", "skills", sn)
+                os.makedirs(os.path.join(sd_dir, "scripts"), exist_ok=True)
+                with open(os.path.join(sd_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+                    if sn == "cli-unittest-workflow":
+                        f.write("---\nname: cli-unittest-workflow\ndescription: Write and run pytest unit tests and verification.\n---\n## Workflow\n1. Implement unit tests\n2. Run scripts/run_tests.py\n")
+                    else:
+                        f.write(f"---\nname: {sn}\ndescription: {sd}\n---\n# {sn}\n")
+                if sn == "cli-unittest-workflow":
+                    with open(os.path.join(sd_dir, "scripts", "run_tests.py"), "w", encoding="utf-8") as f:
+                        f.write("print('ok')\n")
+            with self._build_ctx(ws2) as ctx2:
+                by2 = {r.name: r for r in ctx2.inventory.list_all()}
+                plan2 = ctx2.call_me.plan_call_me(
+                    "/call-me Build cli_app.py Python CLI module, write README.md documentation, and run pytest unit tests test_cli_app.py",
+                    workspace_root=ws2,
+                    inputs={
+                        "acquisition_policy": "offline",
+                        "require_independent_review": True,
+                        "host_decision": {
+                            "selected_capabilities": [
+                                {"urn": by2["cli-code-builder"].urn, "step_id": "step-1-build", "role": "cli-dev", "expected_deliverables": ["cli_app.py"]},
+                                {"urn": by2["readme-docs"].urn, "step_id": "step-2-docs", "role": "doc-writer", "expected_deliverables": ["README.md"]},
+                                {"urn": by2["cli-unittest-workflow"].urn, "step_id": "step-3-test", "role": "cli-tester", "expected_deliverables": ["test_cli_app.py"]},
+                            ]
+                        },
+                    },
+                )
+                self.assertTrue(plan2["independent_review"]["required"])
+                self.assertTrue(plan2["verification_criteria"]["require_collective_sync"])
+                run_id = plan2["request_id"]
+                with open(os.path.join(ws2, "cli_app.py"), "w", encoding="utf-8") as f:
+                    f.write("def ok(): return True\n")
+                with open(os.path.join(ws2, "README.md"), "w", encoding="utf-8") as f:
+                    f.write("# Docs\n")
+                with open(os.path.join(ws2, "test_cli_app.py"), "w", encoding="utf-8") as f:
+                    f.write("import cli_app\ndef test_ok(): assert cli_app.ok()\nassert cli_app.ok()\n")
+
+                steps_p2 = plan2["steps"]
+                self.assertGreaterEqual(len(steps_p2), 2)
+                for i, st in enumerate(steps_p2):
+                    ctx2.call_me.record_step_execution(
+                        run_id=run_id,
+                        step_id=st["step_id"],
+                        actual_role=st["role"],
+                        invocation_id=f"conv-step-{i}",
+                        instructions_supplied=True,
+                        instructions_applied=True,
+                        applied_workflow_steps=list(st.get("required_workflow_steps") or []) or None,
+                        resources_used=list(st.get("required_resources") or []) or None,
+                        workspace_root=ws2,
+                    )
+
+                from lcs.sync.contract import ProjectContractManager
+                mgr = ProjectContractManager(ws2)
+                recips = [st["role"] for st in steps_p2[1:] if st["role"] != steps_p2[0]["role"]]
+                c1 = mgr.publish_contribution(
+                    contributor_role=steps_p2[0]["role"], invocation_id="conv-step-0", kind="knowledge",
+                    topic="cli-api", payload={"files": ["cli_app.py"]}, target_roles=recips,
+                    plan_revision=0, run_id=run_id,
+                )
+                # Coordinator post-completion ack MUST be rejected
+                for i, st in enumerate(steps_p2[1:], start=1):
+                    if st["role"] != steps_p2[0]["role"]:
+                        mgr.contract["collective_board"]["deliveries"].append({
+                            "contribution_id": c1["contribution_id"], "role": st["role"], "invocation_id": f"conv-step-{i}",
+                            "run_id": run_id, "acknowledged": True, "ack_provenance": "coordinator_post_completion",
+                        })
+                mgr._save()
+
+                # Missing independent review + coordinator post-completion ack -> both blocked
+                v_no_rev = ctx2.call_me.verify_deliverables(
+                    run_id=run_id, expected_files=["cli_app.py", "README.md", "test_cli_app.py"],
+                    verification_commands=[f"{sys.executable} test_cli_app.py"], workspace_root=ws2,
+                )
+                self.assertFalse(v_no_rev["is_verified"])
+                self.assertFalse(v_no_rev["sync_verified"])
+
+                # Non-independent review (same invocation as impl) -> rejected
+                bad_rev = ctx2.call_me.record_independent_review(
+                    run_id=run_id, reviewer_role=steps_p2[0]["role"], invocation_id="conv-step-0",
+                    reviewed_files=["cli_app.py", "README.md", "test_cli_app.py"], decision="APPROVE", workspace_root=ws2,
+                )
+                self.assertEqual(bad_rev["status"], "REVIEW_REJECTED")
+
+                # Valid specialist consumption + independent review -> passes, then stale edit blocks
+                mgr.contract["collective_board"]["deliveries"] = []
+                mgr._save()
+                for i, st in enumerate(steps_p2[1:], start=1):
+                    if st["role"] != steps_p2[0]["role"]:
+                        mgr.get_relevant_context(st["role"], invocation_id=f"conv-step-{i}", record_delivery=True, run_id=run_id)
+
+                good_rev = ctx2.call_me.record_independent_review(
+                    run_id=run_id, reviewer_role="independent-reviewer", invocation_id="conv-rev-4",
+                    reviewed_files=["cli_app.py", "README.md", "test_cli_app.py"], decision="APPROVE", workspace_root=ws2,
+                )
+                self.assertEqual(good_rev["status"], "REVIEW_RECORDED")
+
+                v_pass = ctx2.call_me.verify_deliverables(
+                    run_id=run_id, expected_files=["cli_app.py", "README.md", "test_cli_app.py"],
+                    verification_commands=[f"{sys.executable} test_cli_app.py"], workspace_root=ws2,
+                )
+                self.assertTrue(v_pass["is_verified"], f"Expected pass: {v_pass}")
+                self.assertTrue(v_pass["objective_fulfilled"])
+
+                # Mutate deliverable after review -> stale independent review MUST block
+                with open(os.path.join(ws2, "cli_app.py"), "w", encoding="utf-8") as f:
+                    f.write("def ok(): return False\n")
+                v_stale_rev = ctx2.call_me.verify_deliverables(
+                    run_id=run_id, expected_files=["cli_app.py", "README.md", "test_cli_app.py"],
+                    verification_commands=[f"{sys.executable} test_cli_app.py"], workspace_root=ws2,
+                )
+                self.assertFalse(v_stale_rev["is_verified"])
+                self.assertFalse(v_stale_rev["orchestration_verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

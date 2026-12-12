@@ -962,6 +962,8 @@ class LCSCoreBridge:
             )
             inv_rec = self.ctx.inventory.get_by_urn(urn) if hasattr(self.ctx, "inventory") and self.ctx.inventory else None
             source_digest = getattr(cap, "raw_content_digest", None) or getattr(inv_rec, "raw_content_digest", None)
+            from ..intelligence.capability_profile import extract_capability_profile as _extract_prof
+            step_prof = _extract_prof(inv_rec) if inv_rec else None
             hd_item = next(
                 (
                     h for h in ((host_decision or {}).get("selected_capabilities") or [])
@@ -969,8 +971,22 @@ class LCSCoreBridge:
                 ),
                 {},
             )
-            req_wf_steps = [str(x).strip() for x in (hd_item.get("required_workflow_steps") or []) if str(x).strip()]
-            req_resources = [str(x).strip() for x in (hd_item.get("required_resources") or []) if str(x).strip()]
+            if hd_item.get("required_workflow_steps") is not None:
+                req_wf_steps = [str(x).strip() for x in (hd_item.get("required_workflow_steps") or []) if str(x).strip()]
+                wf_reason = "host_decision_declared"
+            elif step_prof and step_prof.workflow_steps:
+                req_wf_steps = list(step_prof.workflow_steps)
+                wf_reason = step_prof.workflow_obligation_reason
+            else:
+                req_wf_steps = []
+                wf_reason = step_prof.workflow_obligation_reason if step_prof else "declarative_guidance_only: no mandatory workflow steps declared"
+
+            if hd_item.get("required_resources") is not None:
+                req_resources = [str(x).strip() for x in (hd_item.get("required_resources") or []) if str(x).strip()]
+            elif step_prof and step_prof.executable_resources:
+                req_resources = list(step_prof.executable_resources)
+            else:
+                req_resources = []
 
             step_entry = {
                 "step_id": step_id,
@@ -988,6 +1004,7 @@ class LCSCoreBridge:
                 "instructions": instructions,
                 "required_workflow_steps": req_wf_steps,
                 "required_resources": req_resources,
+                "workflow_obligation_reason": wf_reason,
                 "expected_deliverables": step_deliverables,
                 "verification_criteria": step_verification_cmds,
                 "phase_rank": phase_rank,
@@ -1182,6 +1199,35 @@ class LCSCoreBridge:
             errs = list(getattr(reasoning_res, "validation_errors", []) or []) if reasoning_res else []
             blocked_reason = errs[0] if errs else "No valid executable capabilities or DAG steps resolved for objective."
 
+        distinct_roles = sorted({str(s.get("role")) for s in steps if s.get("role")})
+        explicit_ind_rev = (initial_inputs or {}).get("require_independent_review")
+        if explicit_ind_rev is None and isinstance(host_decision, dict):
+            explicit_ind_rev = host_decision.get("require_independent_review")
+        auto_ind_rev = (
+            (not host_decision)
+            and (not verification_only)
+            and objective_classification.get("mode") in ("implementation", "hybrid")
+            and len(steps) >= 2
+            and len(distinct_roles) >= 2
+            and len(default_files) >= 2
+        )
+        need_ind_rev = bool(explicit_ind_rev) if explicit_ind_rev is not None else auto_ind_rev
+        independent_review = (
+            {
+                "required": True,
+                "reason": "explicitly_required" if explicit_ind_rev is True else "substantive_multi_specialist_implementation",
+                "reviewer_role": "independent-reviewer",
+                "must_be_independent_of": distinct_roles,
+                "status": "PENDING",
+            }
+            if need_ind_rev
+            else {
+                "required": False,
+                "reason": "single_step_or_non_substantive_objective",
+                "status": "NOT_REQUIRED",
+            }
+        )
+
         import datetime as _dt
         plan_packet = {
             "status": plan_status,
@@ -1199,6 +1245,7 @@ class LCSCoreBridge:
             "dag_edges": dag_edges,
             "steps": steps,
             "composition": composition,
+            "independent_review": independent_review,
             "capability_profiles": {u: p.to_dict() for u, p in profiles_by_urn.items()},
             "acquisition_lifecycle": acquisition_lifecycle,
             "expected_deliverables": [
@@ -1457,10 +1504,44 @@ class LCSCoreBridge:
             "justification": justification.strip(),
             "reconciled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         })
+        prev_files = list(ver_crit.get("expected_files") or [])
         plan_dict["plan_revisions"] = revisions
         ver_crit["expected_files"] = new_files
         ver_crit["verification_commands"] = new_cmds
         plan_dict["verification_criteria"] = ver_crit
+
+        # Distinguish carried-forward vs invalidated historical executions
+        exec_hist_rc = dict(plan_dict.get("step_execution_history") or {})
+        carried_forward: List[Dict[str, Any]] = []
+        invalidated_steps: List[str] = []
+        files_changed = (revised_deliverables is not None and new_files != prev_files)
+        for s in plan_dict.get("steps") or []:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("step_id")
+            hist = exec_hist_rc.get(sid) or []
+            if not hist:
+                continue
+            last_rec = hist[-1] if isinstance(hist[-1], dict) else {}
+            if files_changed:
+                invalidated_steps.append(sid)
+            elif (
+                last_rec.get("outcome") in ("SUCCEEDED", "ADAPTED")
+                and last_rec.get("capability_urn") == s.get("capability_urn")
+                and last_rec.get("source_digest") == s.get("source_digest")
+            ):
+                carried_forward.append({
+                    "step_id": sid,
+                    "from_revision": last_rec.get("plan_revision", 0),
+                    "to_revision": rev_num,
+                    "invocation_id": last_rec.get("invocation_id"),
+                    "carry_forward_provenance": "preserved_prior_revision_execution",
+                })
+            else:
+                invalidated_steps.append(sid)
+        plan_dict["carried_forward_steps"] = carried_forward
+        plan_dict["invalidated_steps"] = invalidated_steps
+
         if revised_deliverables is not None:
             plan_dict["expected_deliverables"] = [
                 {
@@ -1669,6 +1750,101 @@ class LCSCoreBridge:
             "history_length": len(step_hist),
             "record": record,
         }
+
+    def record_independent_review(
+        self,
+        run_id: str,
+        reviewer_role: str,
+        invocation_id: str,
+        reviewed_files: List[str],
+        decision: str = "APPROVE",
+        findings: Optional[List[str]] = None,
+        workspace_root: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Records an independent final review bound to current deliverable SHA-256 digests."""
+        from ..verification.persistence import VerificationAuditStore
+        import datetime
+
+        inv_clean = str(invocation_id or "").strip()
+        inv_lower = inv_clean.lower()
+        _INVALID_INV_TOKENS = {
+            "placeholder", "fake", "dummy", "none", "null", "n/a", "na",
+            "todo", "tbd", "unknown", "mock", "mock-id", "fabricated",
+        }
+        if not inv_clean or len(inv_clean) < 4 or inv_lower in _INVALID_INV_TOKENS or inv_lower.startswith("placeholder"):
+            return {"status": "REVIEW_REJECTED", "error": f"Invalid invocation_id '{invocation_id}'."}
+
+        dec_norm = str(decision or "APPROVE").strip().upper()
+        if dec_norm not in ("APPROVE", "APPROVE_WITH_CONDITIONS", "BLOCK", "REJECT"):
+            return {"status": "REVIEW_REJECTED", "error": f"Unsupported review decision '{decision}'."}
+
+        planned = VerificationAuditStore.get_planned_run(self.ctx.conn, run_id) if hasattr(self.ctx, "conn") and self.ctx.conn else None
+        if not planned:
+            return {"status": "REVIEW_REJECTED", "error": f"Unknown run ID '{run_id}'."}
+
+        planned_ws = os.path.abspath(planned.get("workspace_root") or "")
+        actual_ws = os.path.abspath(workspace_root or planned_ws)
+        if planned_ws != actual_ws:
+            return {"status": "REVIEW_REJECTED", "error": "Workspace mismatch."}
+
+        plan_dict = dict(planned.get("plan") or {})
+        exec_hist = plan_dict.get("step_execution_history") or {}
+        impl_invs: Set[str] = set()
+        impl_roles: Set[str] = set()
+        for sid, hist in exec_hist.items():
+            if "review" in str(sid).lower():
+                continue
+            for r in (hist if isinstance(hist, list) else []):
+                if isinstance(r, dict) and r.get("invocation_id"):
+                    impl_invs.add(str(r["invocation_id"]))
+                    if r.get("actual_role"):
+                        impl_roles.add(str(r["actual_role"]))
+        if inv_clean in impl_invs:
+            return {
+                "status": "REVIEW_REJECTED",
+                "error": f"Reviewer invocation '{inv_clean}' is not independent of implementation invocation.",
+            }
+        if len(impl_roles) == 1 and reviewer_role in impl_roles:
+            return {
+                "status": "REVIEW_REJECTED",
+                "error": f"Reviewer role '{reviewer_role}' is not independent of sole implementation role.",
+            }
+
+        reviewed_digests: Dict[str, str] = {}
+        for rf in reviewed_files:
+            rel = str(rf).strip()
+            if not rel or ".." in rel or os.path.isabs(rel):
+                return {"status": "REVIEW_REJECTED", "error": f"Unsafe reviewed file path '{rf}'."}
+            abs_p = os.path.join(actual_ws, rel)
+            if not os.path.isfile(abs_p):
+                return {"status": "REVIEW_REJECTED", "error": f"Reviewed file '{rel}' does not exist."}
+            with open(abs_p, "rb") as f:
+                reviewed_digests[rel] = hashlib.sha256(f.read()).hexdigest()
+
+        plan_revision = len(plan_dict.get("plan_revisions") or [])
+        ind_rev = dict(plan_dict.get("independent_review") or {})
+        ind_rev.update({
+            "required": bool(ind_rev.get("required", True)),
+            "status": "COMPLETED",
+            "reviewer_role": reviewer_role.strip(),
+            "invocation_id": inv_clean,
+            "decision": dec_norm,
+            "findings": list(findings or []),
+            "reviewed_files": list(reviewed_digests.keys()),
+            "reviewed_digests": reviewed_digests,
+            "plan_revision": plan_revision,
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "evidence_provenance": "host_reported",
+        })
+        plan_dict["independent_review"] = ind_rev
+        VerificationAuditStore.record_planned_run(
+            conn=self.ctx.conn,
+            run_id=run_id,
+            objective=planned["objective"],
+            workspace_root=actual_ws,
+            plan_dict=plan_dict,
+        )
+        return {"status": "REVIEW_RECORDED", "run_id": run_id, "independent_review": ind_rev}
 
     def bounded_replan_plan(
         self,
