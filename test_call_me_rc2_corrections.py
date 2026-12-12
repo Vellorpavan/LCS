@@ -225,6 +225,8 @@ class TestCallMeRC2Corrections(unittest.TestCase):
                 invocation_id=f"subagent-{s['step_id']}",
                 instructions_supplied=True,
                 instructions_applied=True,
+                applied_workflow_steps=list(s.get("required_workflow_steps") or []) or None,
+                resources_used=list(s.get("required_resources") or []) or None,
                 workspace_root=self.workspace,
             )
         if (plan.get("verification_criteria") or {}).get("require_collective_sync") and len(plan.get("steps", [])) >= 2:
@@ -247,6 +249,15 @@ class TestCallMeRC2Corrections(unittest.TestCase):
                     record_delivery=True,
                     run_id=run_id,
                 )
+        if (plan.get("independent_review") or {}).get("required"):
+            self.ctx.call_me.record_independent_review(
+                run_id=run_id,
+                reviewer_role="independent-reviewer",
+                invocation_id="subagent-independent-review",
+                reviewed_files=list(plan["verification_criteria"]["expected_files"]),
+                decision="APPROVE",
+                workspace_root=self.workspace,
+            )
         res_ok = self.ctx.call_me.verify_deliverables(run_id=run_id, workspace_root=self.workspace)
         self.assertTrue(res_ok["is_verified"])
         self.assertTrue(res_ok["functional_verified"])
