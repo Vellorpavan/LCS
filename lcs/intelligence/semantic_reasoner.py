@@ -449,9 +449,11 @@ class SemanticReasoner:
 
         req_lower = (req.text if req else query).lower()
         req_tokens = set(re.split(r"[^a-z0-9_+#.-]+", req_lower))
-        _author_verbs = {"build", "create", "write", "implement", "scaffold", "generate", "add", "develop", "fix", "modify", "update"}
+        _author_verbs = {"build", "create", "write", "implement", "scaffold", "generate", "add", "develop", "fix", "modify", "update", "render", "model", "author"}
         _review_verbs = {"review", "audit", "inspect", "analyze", "evaluate", "assess"}
-        needs_write = bool(req_tokens & _author_verbs) and not (bool(req_tokens & _review_verbs) and not bool(req_tokens & _author_verbs))
+        needs_write = (bool(req_tokens & _author_verbs) or skill_prof.supports_implementation) and not (
+            bool(req_tokens & _review_verbs) and not bool(req_tokens & _author_verbs)
+        )
 
         _role_suffixes = {
             "specialist", "reviewer", "architect", "engineer", "developer", "builder",
@@ -485,9 +487,13 @@ class SemanticReasoner:
                 req_tokens & {"spec", "specs", "openspec", "brownfield"}
             ):
                 continue
+            m_name_tokens = set(re.split(r"[^a-z0-9_+#]+", m_name))
+            if ("lookup" in m_name_tokens or "context7" in str(getattr(m, "raw_content", "") or "").lower()) and not (
+                req_tokens & {"docs", "documentation", "usage", "example", "examples", "guide", "reference", "how"}
+            ):
+                continue
 
             # Contextual framework/domain check (with ambiguous-word corroboration)
-            m_name_tokens = set(re.split(r"[^a-z0-9_+#]+", m_name))
             req_toks_ctx = set(req_tokens)
             for rt in list(req_toks_ctx):
                 req_toks_ctx |= stem_token(rt)
@@ -619,7 +625,8 @@ class SemanticReasoner:
         platform_mismatch = bool(cand_platform_markers) and not bool(cand_platform_markers & full_obj_words)
         # Language-prefix mismatch guard (e.g. 'go-test' when neither 'go' nor 'golang' is in objective)
         lang_prefix_mismatch = ("go" in name_parts and "go" not in full_obj_words and "golang" not in full_obj_words)
-        if platform_mismatch or lang_prefix_mismatch or (unmatched_domain_markers and not matched_anchors):
+        name_domain_mismatch = bool((set(name_parts) & cls._CONTRADICTORY_DOMAIN_MARKERS) - full_obj_words)
+        if platform_mismatch or lang_prefix_mismatch or name_domain_mismatch or (unmatched_domain_markers and not matched_anchors):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,

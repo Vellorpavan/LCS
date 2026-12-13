@@ -1476,6 +1476,116 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 self.assertTrue(rat.get("permissions_and_tools"))
                 self.assertTrue(rat.get("eligibility_reason"))
 
+    def test_18_adversarial_security_fault_injection_and_partial_recovery(self) -> None:
+        import sys
+        ws = self._make_ws()
+        # 1. Symlink escape in skill directory must be rejected by O_NOFOLLOW hydration
+        esc_target = os.path.join(os.path.dirname(ws), "outside_secret.txt")
+        with open(esc_target, "w", encoding="utf-8") as f:
+            f.write("SECRET_TOKEN=12345\n")
+        sym_skill = os.path.join(ws, ".agents", "skills", "symlink-escape-skill")
+        os.makedirs(sym_skill, exist_ok=True)
+        try:
+            os.symlink(esc_target, os.path.join(sym_skill, "SKILL.md"))
+        except OSError:
+            pass
+
+        # 2. Safe skills for partial failure & recovery + invalid reconciliation checks
+        for sn, sd in [
+            ("safe-builder", "Build safe_mod.py Python helper."),
+            ("safe-tester", "Verify safe_mod.py with pytest."),
+        ]:
+            sd_dir = os.path.join(ws, ".agents", "skills", sn)
+            os.makedirs(sd_dir, exist_ok=True)
+            with open(os.path.join(sd_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(f"---\nname: {sn}\ndescription: {sd}\n---\n# {sn}\n")
+
+        with self._build_ctx(ws) as ctx:
+            by_name = {r.name: r for r in ctx.inventory.list_all()}
+            # Symlink escape is never hydrated as trusted executable skill
+            if "symlink-escape-skill" in by_name:
+                from lcs.hydration.engine import HydrationError
+                from skill_discovery_v1 import DescriptorSecurityError
+                with self.assertRaises((HydrationError, DescriptorSecurityError)):
+                    ctx.hydration_engine.hydrate_capability(by_name["symlink-escape-skill"].urn)
+
+            # Unauthorized / OFFLINE gap cannot acquire external skill
+            gap_plan = ctx.call_me.plan_call_me(
+                "/call-me Provision kubernetes terraform multi-region eks_xyz_999",
+                workspace_root=ws,
+                inputs={"acquisition_policy": "offline"},
+            )
+            if gap_plan.get("acquisition_report"):
+                self.assertIn(gap_plan["acquisition_report"].get("status"), ("OFFLINE_BLOCKED", "NO_SUITABLE_CANDIDATES", "POLICY_DENIED", "SKIPPED"))
+
+            # Partial failure & recovery without repeating step 1
+            plan = ctx.call_me.plan_call_me(
+                "/call-me Build safe_mod.py and test_safe_mod.py",
+                workspace_root=ws,
+                inputs={
+                    "acquisition_policy": "offline",
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["safe-builder"].urn, "step_id": "step-1-build", "role": "dev", "expected_deliverables": ["safe_mod.py"]},
+                            {"urn": by_name["safe-tester"].urn, "step_id": "step-2-test", "role": "tester", "expected_deliverables": ["test_safe_mod.py"]},
+                        ]
+                    },
+                },
+            )
+            run_id = plan["request_id"]
+            with open(os.path.join(ws, "safe_mod.py"), "w", encoding="utf-8") as f:
+                f.write("def val(): return 42\n")
+            with open(os.path.join(ws, "test_safe_mod.py"), "w", encoding="utf-8") as f:
+                f.write("import safe_mod\ndef test_val(): assert safe_mod.val() == 42\nassert safe_mod.val() == 42\n")
+
+            # Invalid reconciliation shell injection MUST be rejected
+            bad_rec = ctx.call_me.reconcile_plan(
+                run_id=run_id, workspace_root=ws,
+                revised_deliverables=["safe_mod.py", "test_safe_mod.py"],
+                revised_verification_commands=["python3 test_safe_mod.py; rm -rf /"],
+                justification="Malicious shell injection attempt",
+            )
+            self.assertEqual(bad_rec["status"], "RECONCILIATION_REJECTED")
+
+            # Step 1 succeeds once; Step 2 fails first then recovers in repair phase without repeating Step 1
+            st0 = plan["steps"][0]
+            st1 = plan["steps"][1] if len(plan["steps"]) >= 2 else plan["steps"][0]
+            r1 = ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st0["step_id"], actual_role=st0["role"],
+                invocation_id="conv-safe-1", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            self.assertEqual(r1["status"], "EXECUTION_RECORDED")
+
+            r2_fail = ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st1["step_id"], actual_role=st1["role"],
+                invocation_id="conv-safe-2-fail", outcome="FAILED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            self.assertEqual(r2_fail["status"], "EXECUTION_RECORDED")
+
+            v_partial = ctx.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["safe_mod.py", "test_safe_mod.py"],
+                verification_commands=[f"{sys.executable} test_safe_mod.py"], workspace_root=ws,
+            )
+            self.assertFalse(v_partial["orchestration_verified"])
+            self.assertFalse(v_partial["objective_fulfilled"])
+
+            r2_fix = ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st1["step_id"], actual_role=st1["role"],
+                invocation_id="conv-safe-2-fix", attempt_phase="repair", outcome="SUCCEEDED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            self.assertGreaterEqual(r2_fix["attempt_index"], 2)
+            self.assertEqual(r2_fix["history_length"], r2_fix["attempt_index"])
+
+            v_ok = ctx.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["safe_mod.py", "test_safe_mod.py"],
+                verification_commands=[f"{sys.executable} test_safe_mod.py"], workspace_root=ws,
+            )
+            self.assertTrue(v_ok["orchestration_verified"])
+            self.assertTrue(v_ok["objective_fulfilled"])
+
 
 if __name__ == "__main__":
     unittest.main()
