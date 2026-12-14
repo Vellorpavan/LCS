@@ -133,8 +133,8 @@ To prevent ambiguity between simulated adapters and real-world execution, LCS ma
 | Host Agent | Target Command Artifact | Invocation Syntax | Verification Classification | Capabilities & Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | `~/.gemini/config/skills/call-me/SKILL.md` | `/call-me` | **LIVE_VERIFIED** | Active runtime; multi-capability intake, DAG planning, subagent dispatch, and contract sync verified. |
-| **OpenCode** | `~/.opencode/commands/call-me.md` | `/call-me` | **PROTOCOL_VERIFIED** | Standalone binary (`opencode v2.3.2`) verified; remote execution requires valid provider key. |
-| **Claude Code** | `~/.claude/commands/call-me.md` | `/call-me` | **PROTOCOL_VERIFIED** | Markdown command contract verified; CLI binary uninstalled locally. |
+| **OpenCode** | `.opencode/commands/call-me.md` / `~/.opencode/commands/call-me.md` | `/call-me` | **PROTOCOL_VERIFIED** | Standalone binary (`opencode v2.4.5`) and `--host opencode` CLI planning verified; live `opencode run` requires configured LLM provider credentials (`provider: {}` locally). |
+| **Claude Code** | `~/.claude/commands/call-me.md` | `/call-me` | **PROTOCOL_VERIFIED** | Markdown command contract verified; CLI binary not installed on this host (native runtime untested). |
 | **OpenAI Codex** | `.agents/skills/call-me/SKILL.md` (or `~/.agents/skills/call-me/SKILL.md`) | `$call-me` / skill discovery | **PROTOCOL_VERIFIED** | Installed via `lcs setup --environment codex` or `lcs install-command --environment codex`; ambient skill discovery verified. |
 | **Custom Agents** | `.nexus/commands/call-me.md` (or custom) | `/call-me` | **CONTRACT_LIVE_VERIFIED** | Declarative spec schema validated, dynamic loader instantiated, security checks active. |
 
@@ -143,13 +143,23 @@ To prevent ambiguity between simulated adapters and real-world execution, LCS ma
 ## Installation & Setup
 
 > [!NOTE]
-> Call Me is **not** published on PyPI or npm. Install from GitHub Releases (`v3.2.0rc4` is the latest published experimental release) or a source checkout.
+> Call Me is **not** published on PyPI or npm. Install from GitHub Releases (`v3.2.0rc7` is the latest published experimental prerelease; `v3.2.0rc8` is the current experimental release candidate) or a source checkout.
 
 ### 1. Installation (macOS, Linux & Windows)
 
+**Clean Isolated Virtualenv (Recommended for Independent Users):**
+```bash
+python3 -m venv ~/.call-me/venv
+source ~/.call-me/venv/bin/activate
+sha256sum -c SHA256SUMS.txt   # or: shasum -a 256 -c SHA256SUMS.txt
+pip install lcs_core-3.2.0rc8-py3-none-any.whl
+lcs --version && call-me --version
+lcs setup --check
+```
+
 **macOS & Linux (`install.sh`):**
 ```bash
-git clone --branch v3.2.0rc4 --depth 1 https://github.com/Vellorpavan/LCS.git
+git clone --branch v3.2.0rc7 --depth 1 https://github.com/Vellorpavan/LCS.git
 cd LCS
 chmod +x install.sh && ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -347,18 +357,20 @@ LCS runs automated CI testing across all supported operating systems and Python 
 
 ---
 
-## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc6` Published / `v3.2.0rc7` Experimental Prerelease)
+## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc7` Published / `v3.2.0rc8` Experimental Candidate)
 
 > [!NOTE]
-> **`v3.2.0rc6` is the latest prior published prerelease** (`45f255e4b4df65009649ad15e676890a93a7f8c1`); **`v3.2.0rc7` is an experimental prerelease** adding intelligent skill-to-agent composition (`N:1`, `1:N`, `DynamicAgentSpec`), collective synchronization integrity, automatic selective context routing, and independent final review binding. All 9 cryptographically sealed frozen core modules and schemas remain unchanged.
+> **`v3.2.0rc7` is the latest published experimental prerelease** (`acf4d104154b024939f0c0ef9556f51ae2406a6a`); **`v3.2.0rc8` is an experimental release candidate** (`Call Me v3.2.0rc8 — Contextual Intelligence, Scalable Retrieval and Verified Native Orchestration`) adding contextual semantic eligibility and gap recognition, inverted-index hybrid retrieval with content/digest/same-length/lifecycle cache invalidation, and disjoint + frozen unseen benchmark suites. All 9 cryptographically sealed frozen core modules and schemas remain unchanged (`9/9`).
 
-### What Is Tested vs. Pending & Honest Limitations (`v3.2.0rc7`)
-- **Experimental Prerelease Status**: `v3.2.0rc7` is an experimental prerelease, not a stable production certification.
-- **Controlled Acceptance vs. Ordinary Entry Point**: Controlled native-host acceptance (`req-afa0560f1dfa`) demonstrated `N:1` skill composition, automatic selective context retrieval, forward/reverse contract synchronization, negative verification gate blocking on stale work, specialist adaptation, and independent final review of final deliverables (`11/11` functional tests). Ordinary installed `call-me` entry-point dispatch (`req-0859341b7f47`) has a narrower evidence scope than the controlled multi-specialist workflow, and acceptance executable paths were manually pinned where applicable.
-- **Semantic Recall & Agent Suitability**: Current semantic recall and agent suitability remain below established evaluation targets; some irrelevant capabilities can still be selected into `N:1` bundles.
-- **Live `1:N` & External Find Skills**: Live `1:N` shared-skill execution remains unestablished outside automated tests, and real external Find Skills execution is not fully demonstrated end-to-end.
-- **Host-Reported Evidence & Universal Guarantees**: Native specialist `invocation_id` evidence remains host-reported rather than independently cryptographically attested by the host runtime. Universal synchronization and host compatibility across all third-party hosts are not guaranteed.
-- **Deferred Performance Optimization**: Cold discovery optimization remains deferred beyond `v3.2.0rc7`.
+### What Is Tested vs. Pending & Honest Limitations (`v3.2.0rc8`)
+- **Experimental Prerelease Status**: `v3.2.0rc8` is an experimental release candidate, not a stable `v3.2.0` production certification. Stable `v3.2.0` remains gated on cross-platform PR CI and independent user validation.
+- **Larger Benchmark Precision & Coverage Discrepancy**: On the legacy 105-objective regression benchmark (`benchmark/evaluate_100_plus_scale.py`, 1,134-skill global catalog), precision is `86.67%` (below the `90%` target due to global auxiliary skill overlaps such as `agency-search-relevance-engineer` and `postgres-patterns`) and requirement coverage is `88.10%` (down from `97.78%` because secondary clauses with synthetic `(scenario N)` suffixes such as `CLI examples (scenario 2..7)`, `citations (scenario 2..7)`, `JSON storage (scenario 2..8)`, and `README guide (scenario 2..7)` were left unattached to the primary skill rather than missing-expertise gaps). By contrast, `evaluate_disjoint_v2.py` (`32/32`) and `frozen_unseen_v3` (`12/12`) achieve `100%` precision, recall, suitability, and coverage with `0` false fulfillment.
+- **Limited Unseen Evaluation Sample**: `frozen_unseen_v3` comprises 12 freshly authored cases (9 positive, 3 negative) frozen before execution; broader real-world user validation is still pending.
+- **Native Acceptance & Revision Continuity**: The live Antigravity FTS5 acceptance (`req-9e69d08b4eae`) verified `deliverable_verified: true` and `functional_verified: true` (`12/12` tests) in a temporary workspace, while `orchestration_verified` was `false` at `plan_revision=1` (`UNFULFILLED`, CAS `419ac1493432e1e5100917b83fbc253f8132ed2d79b80cb3ae545e78ecf95332`) because step executions were recorded at `plan_revision=0` prior to `reconcile_plan` and not re-recorded at `plan_revision=1`. Prior persistent `v3.2.0` acceptance evidence remains in `~/Desktop/CallMe-v320-Acceptance-v2` (`req-a71c228b03c8`, `ver-ed7ae3837018`).
+- **Host-Reported Execution Provenance**: Native specialist `invocation_id` evidence remains host-reported rather than independently cryptographically attested by the host runtime.
+- **OpenCode & Claude Code Runtime Boundaries**: `opencode v2.4.5` CLI planning (`--host opencode`) is verified, but live `opencode run` native execution could not be executed locally because `~/.config/opencode/opencode.json` has `"provider": {}` (no LLM provider credentials). Claude Code CLI is not installed on this host, so its live native runtime remains untested.
+- **First-Install Indexing Latency**: Cold first-install DB and CAS indexing across ~1,100+ global skills takes ~44–74s (while warm 10k indexed retrieval is `50.84 ms` p50 / `101.55 ms` p95 and warm 10k planning is `103.13 ms` p50 / `196.40 ms` p95).
+- **Independent User Validation Pending**: Independent external user validation on `v3.2.0rc8` is required before any stable `v3.2.0` release.
 - **Confinement & Acquisition Boundaries**: Call Me enforces application-level path confinement (`os.path.commonpath`, `os.path.islink` / `O_NOFOLLOW`), not OS/kernel sandboxing; `DEFAULT_TRUSTED_OWNERS` governs `TRUSTED_AUTO` only (`ASK` remains default).
 
 ---
