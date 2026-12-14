@@ -371,6 +371,7 @@ LCS runs automated CI testing across all supported operating systems and Python 
 - **OpenCode & Claude Code Runtime Boundaries**: `opencode v2.4.5` CLI planning (`--host opencode`) is verified, but live `opencode run` native execution could not be executed locally because `~/.config/opencode/opencode.json` has `"provider": {}` (no LLM provider credentials). Claude Code CLI is not installed on this host, so its live native runtime remains untested.
 - **First-Install Indexing Latency**: Cold first-install DB and CAS indexing across ~1,100+ global skills takes ~44–74s (while warm 10k indexed retrieval is `50.84 ms` p50 / `101.55 ms` p95 and warm 10k planning is `103.13 ms` p50 / `196.40 ms` p95).
 - **Independent User Validation Pending**: Independent external user validation on `v3.2.0rc8` is required before any stable `v3.2.0` release.
+- **Historical Evidence & Local Suite Scope**: Historical native composition, concurrency, acquisition, synchronization, and independent-review evidence remains valid within its original scope (`~/Desktop/CallMe-v320-Acceptance-v2`, `~/Desktop/CallMe-RC7-Acceptance`, etc.). Browser-based `inventory_app` tests were excluded from the local regression suite (`pytest --ignore=inventory_app -q`, 694 passed).
 - **Confinement & Acquisition Boundaries**: Call Me enforces application-level path confinement (`os.path.commonpath`, `os.path.islink` / `O_NOFOLLOW`), not OS/kernel sandboxing; `DEFAULT_TRUSTED_OWNERS` governs `TRUSTED_AUTO` only (`ASK` remains default).
 
 ---
