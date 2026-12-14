@@ -1546,6 +1546,7 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 justification="Malicious shell injection attempt",
             )
             self.assertEqual(bad_rec["status"], "RECONCILIATION_REJECTED")
+            self.assertEqual(plan["status"], "PLAN_READY", plan.get("blocked_reason"))
 
             # Step 1 succeeds once; Step 2 fails first then recovers in repair phase without repeating Step 1
             st0 = plan["steps"][0]

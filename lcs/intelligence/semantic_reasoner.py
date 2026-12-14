@@ -170,6 +170,7 @@ class SemanticReasoner:
                 "build", "create", "write", "design", "implement", "audit", "test", "verify",
                 "research", "compare", "analyze", "configure", "document", "author", "optimize",
                 "add", "run", "deploy", "scaffold", "setup", "install", "review", "check", "debug", "fix",
+                "assemble", "package", "refactor", "migrate",
             }
             _distinct_noun_components = {
                 "test", "tests", "pytest", "unittest", "readme", "documentation", "docs",
@@ -179,7 +180,8 @@ class SemanticReasoner:
             merged_comma: List[str] = []
             for cp in comma_parts:
                 cp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", cp.lower()) if w]
-                if merged_comma and len(cp_words) <= 2 and not (set(cp_words) & (_action_verbs | _distinct_noun_components)):
+                has_distinct_file = any(w.startswith(("test_", "spec_")) or w.endswith((".py", ".ts", ".js", ".md")) for w in cp_words)
+                if merged_comma and len(cp_words) <= 2 and not has_distinct_file and not (set(cp_words) & (_action_verbs | _distinct_noun_components)):
                     merged_comma[-1] = f"{merged_comma[-1]} and {cp}"
                 elif len(cp_words) == 1 and not merged_comma:
                     pending_prefix = cp
