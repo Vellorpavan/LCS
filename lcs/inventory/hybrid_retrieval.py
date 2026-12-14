@@ -231,6 +231,24 @@ def ngram_jaccard(s1: Set[str], s2: Set[str]) -> float:
     return intersection / union if union > 0 else 0.0
 
 
+_GENERIC_NAME_TOKS = frozenset({
+    "workflow", "workflows", "guide", "guides", "style", "genre", "mode",
+    "patterns", "service", "module", "system", "app", "application",
+    "tool", "tools", "plugin", "helper", "manager", "resolver",
+    "action", "actions", "generate", "scaffold", "skill", "skills",
+    "agent", "agents", "readme", "capability",
+})
+
+_GENERIC_SUFFIXES = frozenset({
+    "integration", "patterns", "testing", "test", "tdd", "security", "verification",
+    "verify", "ops", "builder", "guide", "style", "mood", "worlds", "pipeline",
+    "workflow", "review", "audit", "setup", "clean", "sync", "check", "export",
+    "import", "sim", "artist", "service", "engine", "cli", "mcp", "api", "plugin",
+    "skill", "agent", "tool", "tools", "helper", "manager", "driven", "development",
+    "application", "app", "module", "system",
+})
+
+
 class HybridSemanticRetriever:
     """
     Hybrid Semantic & Lexical Capability Retriever.
@@ -329,22 +347,15 @@ class HybridSemanticRetriever:
             r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split()) | frozenset(r_display.split())
             r_desc_words = frozenset(r_desc.translate(_NON_ALNUM_TRANS).split()) if r_desc else frozenset()
             r_raw_words = None
-        r_tags = set(t.lower() for t in getattr(record, "tags", []))
-
-        _generic_name_toks = {
-            "workflow", "workflows", "guide", "guides", "style", "genre", "mode",
-            "patterns", "service", "module", "system", "app", "application",
-            "tool", "tools", "plugin", "helper", "manager", "resolver",
-            "action", "actions", "generate", "scaffold", "skill", "skills",
-            "agent", "agents", "readme", "capability",
-        }
+        r_tags_raw = getattr(record, "tags", None)
+        r_tags = {t.lower() for t in r_tags_raw} if r_tags_raw else ()
 
         all_matched_tokens = 0
         raw_bonus = 0.0
         for token in query_tokens:
             variants = stem_token(token)
             token_matched = False
-            is_gen_tok = token.lower() in _generic_name_toks
+            is_gen_tok = token.lower() in _GENERIC_NAME_TOKS
 
             # Name match (highest weight for specific domain tokens; bounded for generic suffix tokens)
             if any(v in r_name_words for v in variants):
@@ -411,32 +422,22 @@ class HybridSemanticRetriever:
         clean_q_words = set(clean_query.translate(_NON_ALNUM_TRANS).split())
 
         # Negative affinity: Web / Frontend vs 3D / Blender
-        is_web_query = any(w in clean_q_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom"))
-        is_3d_record = any(w in r_name for w in ("blender", "mesh", "3d", "sculpt", "retopology", "lookdev", "rigging")) or "blender" in r_desc
-        if is_web_query and is_3d_record:
-            score *= 0.15
+        if any(w in clean_q_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom")):
+            if any(w in r_name for w in ("blender", "mesh", "3d", "sculpt", "retopology", "lookdev", "rigging")) or "blender" in r_desc:
+                score *= 0.15
 
-        is_3d_query = any(w in clean_q_words for w in ("3d", "blender", "mesh", "model", "sculpt", "retopology", "pbr", "render", "godot", "unreal"))
-        is_web_record = any(w in r_name for w in ("frontend", "react", "vue", "nextjs", "css", "html", "tailwind"))
-        if is_3d_query and is_web_record:
-            score *= 0.15
+        if any(w in clean_q_words for w in ("3d", "blender", "mesh", "model", "sculpt", "retopology", "pbr", "render", "godot", "unreal")):
+            if any(w in r_name for w in ("frontend", "react", "vue", "nextjs", "css", "html", "tailwind")):
+                score *= 0.15
 
         # Generalized Unmatched-Anchor Penalty:
         # If a compound capability name (e.g. 'jira-integration', 'django-tdd', 'mailtrap-email-integration')
         # has domain-specific anchor tokens that are completely absent from the query and expanded synonyms,
         # while only a generic suffix ('integration', 'patterns', 'testing', etc.) matched, penalize heavily.
-        generic_suffixes = {
-            "integration", "patterns", "testing", "test", "tdd", "security", "verification",
-            "verify", "ops", "builder", "guide", "style", "mood", "worlds", "pipeline",
-            "workflow", "review", "audit", "setup", "clean", "sync", "check", "export",
-            "import", "sim", "artist", "service", "engine", "cli", "mcp", "api", "plugin",
-            "skill", "agent", "tool", "tools", "helper", "manager", "driven", "development",
-            "application", "app", "module", "system"
-        }
         name_parts = [p for p in r_name.replace("-", " ").replace("_", " ").replace(":", " ").split() if len(p) >= 2]
         if len(name_parts) >= 2:
-            anchor_parts = [p for p in name_parts if p not in generic_suffixes and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
-            matched_generic = [p for p in name_parts if p in generic_suffixes]
+            anchor_parts = [p for p in name_parts if p not in _GENERIC_SUFFIXES and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
+            matched_generic = [p for p in name_parts if p in _GENERIC_SUFFIXES]
             if anchor_parts and matched_generic:
                 query_vocab = clean_q_words | set(t.lower() for t in query_tokens) | expanded_synonyms
                 # Expand query_vocab with stems of query_tokens
