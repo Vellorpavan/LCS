@@ -1587,6 +1587,77 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             self.assertTrue(v_ok["orchestration_verified"])
             self.assertTrue(v_ok["objective_fulfilled"])
 
+    def test_19_retrieval_index_invalidation_middle_replace_edit_reorder(self) -> None:
+        from types import SimpleNamespace
+        from lcs.inventory.hybrid_retrieval import HybridSemanticRetriever
+
+        def make_rec(i: int, desc: str | None = None):
+            text = desc or f"generic utility helper number {i}"
+            return SimpleNamespace(
+                urn=f"skill://skill-{i}",
+                name=f"skill-{i}",
+                display_name=f"Skill {i}",
+                description=text,
+                resource_type="skill",
+                raw_content=text,
+                raw_content_digest=f"dig-{i}",
+            )
+
+        recs = [make_rec(i) for i in range(65)]
+        self.assertEqual(HybridSemanticRetriever.search(recs, "xylophone quantum", limit=5), [])
+
+        # (a) Middle record replacement
+        recs[32] = make_rec(32, desc="xylophone quantum synthesizer")
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "xylophone quantum", limit=5)], ["skill-32"])
+
+        # (b) In-place edit (description + raw_content + digest)
+        recs[32].description = "marimba acoustic percussion"
+        recs[32].raw_content = "marimba acoustic percussion"
+        recs[32].raw_content_digest = "dig-32-edited"
+        self.assertEqual(HybridSemanticRetriever.search(recs, "xylophone quantum", limit=5), [])
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "marimba acoustic", limit=5)], ["skill-32"])
+
+        # (c) Reorder middle records
+        recs[10], recs[32] = recs[32], recs[10]
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "marimba acoustic", limit=5)], ["skill-32"])
+
+        # (d) End-to-end discovery + plan_call_me invalidation on middle skill edit in 65-skill workspace
+        with tempfile.TemporaryDirectory() as ws:
+            for i in range(65):
+                sn = f"filler-cap-{i:02d}"
+                sd_dir = os.path.join(ws, ".agents", "skills", sn)
+                os.makedirs(sd_dir, exist_ok=True)
+                with open(os.path.join(sd_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+                    f.write(f"---\nname: {sn}\ndescription: Generic helper module {i} for routine chores.\n---\n# {sn}\n")
+
+            with self._build_ctx(ws) as ctx:
+                p0 = ctx.call_me.plan_call_me(
+                    "/call-me Build a telemetry xylophone quantum synthesizer module",
+                    workspace_root=ws,
+                    inputs={"acquisition_policy": "offline"},
+                )
+                sel0 = [
+                    str(s.get("capability") or s.get("capability_urn") or s.get("name") or "")
+                    for s in (p0.get("selected_capabilities") or p0.get("steps") or [])
+                ]
+                self.assertFalse(any("filler-cap-32" in x for x in sel0))
+
+                # Edit middle skill #32 on disk and refresh discovery
+                mid_path = os.path.join(ws, ".agents", "skills", "filler-cap-32", "SKILL.md")
+                with open(mid_path, "w", encoding="utf-8") as f:
+                    f.write("---\nname: filler-cap-32\ndescription: Build telemetry xylophone quantum synthesizer modules in Python.\n---\n# filler-cap-32\n")
+                ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+                p1 = ctx.call_me.plan_call_me(
+                    "/call-me Build a telemetry xylophone quantum synthesizer module",
+                    workspace_root=ws,
+                    inputs={"acquisition_policy": "offline"},
+                )
+                sel1 = [
+                    str(s.get("capability") or s.get("capability_urn") or s.get("name") or "")
+                    for s in (p1.get("selected_capabilities") or p1.get("steps") or [])
+                ]
+                self.assertTrue(any("filler-cap-32" in x for x in sel1), f"Expected filler-cap-32 in {sel1} (plan keys: {list(p1.keys())})")
+
 
 if __name__ == "__main__":
     unittest.main()

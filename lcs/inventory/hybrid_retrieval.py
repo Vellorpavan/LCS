@@ -232,7 +232,19 @@ class HybridSemanticRetriever:
     """
 
     MIN_ABSTAIN_THRESHOLD = 28.0
-    _INDEX_CACHE: Dict[Tuple[int, int, int], Tuple[Dict[str, Set[int]], Set[int]]] = {}
+    _INDEX_CACHE: Dict[Tuple[int, int], Tuple[Dict[str, Set[int]], Set[int]]] = {}
+
+    @classmethod
+    def _compute_records_signature(cls, inventory_records: List[Any]) -> Tuple[int, int]:
+        """Collision-resistant signature over order, object identity, URN, and content digest."""
+        n = len(inventory_records)
+        h = hash(
+            tuple(
+                (id(r), getattr(r, "raw_content_digest", ""), getattr(r, "description", ""))
+                for r in inventory_records
+            )
+        )
+        return (n, h)
 
     @classmethod
     def _get_inverted_index(cls, inventory_records: List[Any]) -> Tuple[Dict[str, Set[int]], Set[int]]:
@@ -240,7 +252,7 @@ class HybridSemanticRetriever:
         n = len(inventory_records)
         if n < 64:
             return {}, set()
-        sig = (n, id(inventory_records[0]), id(inventory_records[-1]))
+        sig = cls._compute_records_signature(inventory_records)
         cached = cls._INDEX_CACHE.get(sig)
         if cached is not None:
             return cached
@@ -292,36 +304,49 @@ class HybridSemanticRetriever:
             score += 35.0
 
         # 2. Token & Subword Stemming Matches
-        r_name_words = set(re.split(r'[^a-zA-Z0-9_\-]+', r_name)) | set(re.split(r'[^a-zA-Z0-9]+', r_name))
-        r_display_words = set(re.split(r'[^a-zA-Z0-9_\-]+', r_display)) | set(re.split(r'[^a-zA-Z0-9]+', r_display))
-        r_desc_words = set(re.split(r'[^a-zA-Z0-9_\-]+', r_desc)) | set(re.split(r'[^a-zA-Z0-9]+', r_desc))
-        r_raw_words = getattr(record, "_cached_raw_words", None)
-        if r_raw_words is None:
+        r_dig = getattr(record, "raw_content_digest", "")
+        sig_key = (r_dig, len(r_desc), r_name)
+        if getattr(record, "_cached_words_sig", None) == sig_key:
+            r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
+        else:
+            r_name_words = frozenset(re.split(r'[^a-zA-Z0-9_\-]+', r_name)) | frozenset(re.split(r'[^a-zA-Z0-9]+', r_name))
+            r_display_words = frozenset(re.split(r'[^a-zA-Z0-9_\-]+', r_display)) | frozenset(re.split(r'[^a-zA-Z0-9]+', r_display))
+            r_desc_words = frozenset(re.split(r'[^a-zA-Z0-9_\-]+', r_desc)) | frozenset(re.split(r'[^a-zA-Z0-9]+', r_desc))
             r_raw = (getattr(record, "raw_content", "") or "")[:1500].lower()
             r_raw_words = frozenset(re.split(r'[^a-zA-Z0-9]+', r_raw)) if r_raw else frozenset()
             try:
-                setattr(record, "_cached_raw_words", r_raw_words)
+                setattr(record, "_cached_words_tuple", (r_name_words, r_display_words, r_desc_words, r_raw_words))
+                setattr(record, "_cached_words_sig", sig_key)
             except Exception:
                 pass
         r_tags = set(t.lower() for t in getattr(record, "tags", []))
+
+        _generic_name_toks = {
+            "workflow", "workflows", "guide", "guides", "style", "genre", "mode",
+            "patterns", "service", "module", "system", "app", "application",
+            "tool", "tools", "plugin", "helper", "manager", "resolver",
+            "action", "actions", "generate", "scaffold", "skill", "skills",
+            "agent", "agents", "readme", "capability",
+        }
 
         all_matched_tokens = 0
         raw_bonus = 0.0
         for token in query_tokens:
             variants = stem_token(token)
             token_matched = False
+            is_gen_tok = token.lower() in _generic_name_toks
 
-            # Name match (highest weight)
+            # Name match (highest weight for specific domain tokens; bounded for generic suffix tokens)
             if any(v in r_name_words for v in variants):
-                score += 30.0
+                score += 8.0 if is_gen_tok else 30.0
                 token_matched = True
             elif any(any(v in w for w in r_name_words if len(v) >= 4) for v in variants):
-                score += 18.0
+                score += 5.0 if is_gen_tok else 18.0
                 token_matched = True
 
             # Display name match
             if any(v in r_display_words for v in variants):
-                score += 20.0
+                score += 5.0 if is_gen_tok else 20.0
                 token_matched = True
 
             # Description match
