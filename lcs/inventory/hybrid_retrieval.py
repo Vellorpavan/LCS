@@ -12,6 +12,7 @@ Local-first hybrid retrieval combining:
 Zero external paid API keys or heavy GPU runtimes required.
 """
 
+import functools
 import re
 import math
 from typing import Dict, Any, List, Set, Tuple, Optional
@@ -170,7 +171,8 @@ STOPWORDS = {
 }
 
 
-def stem_token(token: str) -> Set[str]:
+@functools.lru_cache(maxsize=8192)
+def stem_token(token: str) -> frozenset[str]:
     """Generates morphological stemmed variants of a token."""
     variants = {token}
     t = token.lower()
@@ -206,15 +208,18 @@ def stem_token(token: str) -> Set[str]:
         variants.update({"visualization", "archviz"})
     if t in ("dashboard", "dashboards"):
         variants.update({"dashboard", "dashboard-builder"})
-    return variants
+    return frozenset(variants)
 
 
-def get_character_ngrams(text: str, n: int = 3) -> Set[str]:
+_STRIP_NON_ALNUM_TRANS = str.maketrans("", "", " !@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~\t\n\r")
+
+@functools.lru_cache(maxsize=8192)
+def get_character_ngrams(text: str, n: int = 3) -> frozenset[str]:
     """Extracts character n-grams from text for subword/fuzzy matching."""
-    clean = re.sub(r'[^a-z0-9]', '', text.lower())
+    clean = text.lower().translate(_STRIP_NON_ALNUM_TRANS)
     if len(clean) < n:
-        return {clean} if clean else set()
-    return {clean[i:i+n] for i in range(len(clean) - n + 1)}
+        return frozenset({clean}) if clean else frozenset()
+    return frozenset(clean[i:i+n] for i in range(len(clean) - n + 1))
 
 
 def ngram_jaccard(s1: Set[str], s2: Set[str]) -> float:
@@ -320,18 +325,10 @@ class HybridSemanticRetriever:
         if getattr(record, "_cached_words_sig", None) == sig_key:
             r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
         else:
-            r_name_sp = r_name.translate(_NON_ALNUM_TRANS).split()
-            r_name_words = frozenset(r_name_sp) | frozenset(r_name.split())
-            r_display_sp = r_display.translate(_NON_ALNUM_TRANS).split()
-            r_display_words = frozenset(r_display_sp) | frozenset(r_display.split())
+            r_name_words = frozenset(r_name.translate(_NON_ALNUM_TRANS).split())
+            r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split())
             r_desc_words = frozenset(r_desc.translate(_NON_ALNUM_TRANS).split()) if r_desc else frozenset()
-            r_raw = r_raw_full[:1500].lower()
-            r_raw_words = frozenset(r_raw.translate(_NON_ALNUM_TRANS).split()) if r_raw else frozenset()
-            try:
-                setattr(record, "_cached_words_tuple", (r_name_words, r_display_words, r_desc_words, r_raw_words))
-                setattr(record, "_cached_words_sig", sig_key)
-            except Exception:
-                pass
+            r_raw_words = None
         r_tags = set(t.lower() for t in getattr(record, "tags", []))
 
         _generic_name_toks = {
@@ -366,9 +363,19 @@ class HybridSemanticRetriever:
             if any(v in r_desc_words for v in variants):
                 score += 12.0
                 token_matched = True
-            elif r_raw_words and any(v in r_raw_words for v in variants):
-                raw_bonus += 5.0
-                token_matched = True
+            elif r_raw_full:
+                if r_raw_words is None:
+                    r_raw = r_raw_full[:1500].lower()
+                    if any(v in r_raw for v in variants):
+                        r_raw_words = frozenset(r_raw.translate(_NON_ALNUM_TRANS).split())
+                        try:
+                            setattr(record, "_cached_words_tuple", (r_name_words, r_display_words, r_desc_words, r_raw_words))
+                            setattr(record, "_cached_words_sig", sig_key)
+                        except Exception:
+                            pass
+                if r_raw_words and any(v in r_raw_words for v in variants):
+                    raw_bonus += 5.0
+                    token_matched = True
 
             # Tag match
             if any(any(v == tag or v in tag for tag in r_tags) for v in variants):
