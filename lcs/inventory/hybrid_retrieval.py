@@ -155,6 +155,8 @@ TECH_SHORT_TOKENS: Set[str] = {
     "go", "c", "r", "js", "ts", "ci", "cd", "ui", "ux", "qa", "db", "ai", "pr"
 }
 
+_NON_ALNUM_TRANS = str.maketrans({c: " " for c in "!@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~"})
+
 STOPWORDS = {
     "a", "an", "the", "in", "on", "of", "for", "to", "at", "by", "from",
     "with", "and", "or", "as", "is", "are", "was", "were", "be", "been",
@@ -274,8 +276,8 @@ class HybridSemanticRetriever:
                 f"{getattr(rec, 'description', '') or ''} "
                 f"{' '.join(str(t) for t in (getattr(rec, 'tags', None) or []))} "
                 f"{(getattr(rec, 'raw_content', '') or '')[:1500]}"
-            ).lower()
-            for tok in re.split(r"[^a-z0-9]+", text_blob):
+            ).lower().translate(_NON_ALNUM_TRANS)
+            for tok in set(text_blob.split()):
                 if len(tok) >= 2:
                     s = idx_map.get(tok)
                     if s is None:
@@ -318,11 +320,13 @@ class HybridSemanticRetriever:
         if getattr(record, "_cached_words_sig", None) == sig_key:
             r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
         else:
-            r_name_words = frozenset(re.split(r'[^a-zA-Z0-9_\-]+', r_name)) | frozenset(re.split(r'[^a-zA-Z0-9]+', r_name))
-            r_display_words = frozenset(re.split(r'[^a-zA-Z0-9_\-]+', r_display)) | frozenset(re.split(r'[^a-zA-Z0-9]+', r_display))
-            r_desc_words = frozenset(re.split(r'[^a-zA-Z0-9_\-]+', r_desc)) | frozenset(re.split(r'[^a-zA-Z0-9]+', r_desc))
-            r_raw = (getattr(record, "raw_content", "") or "")[:1500].lower()
-            r_raw_words = frozenset(re.split(r'[^a-zA-Z0-9]+', r_raw)) if r_raw else frozenset()
+            r_name_sp = r_name.translate(_NON_ALNUM_TRANS).split()
+            r_name_words = frozenset(r_name_sp) | frozenset(r_name.split())
+            r_display_sp = r_display.translate(_NON_ALNUM_TRANS).split()
+            r_display_words = frozenset(r_display_sp) | frozenset(r_display.split())
+            r_desc_words = frozenset(r_desc.translate(_NON_ALNUM_TRANS).split()) if r_desc else frozenset()
+            r_raw = r_raw_full[:1500].lower()
+            r_raw_words = frozenset(r_raw.translate(_NON_ALNUM_TRANS).split()) if r_raw else frozenset()
             try:
                 setattr(record, "_cached_words_tuple", (r_name_words, r_display_words, r_desc_words, r_raw_words))
                 setattr(record, "_cached_words_sig", sig_key)
@@ -397,7 +401,7 @@ class HybridSemanticRetriever:
             score += sim * 40.0
 
         # 5. Domain Negative & Positive Affinity Filters
-        clean_q_words = set(re.split(r'[^a-zA-Z0-9]+', clean_query))
+        clean_q_words = set(clean_query.translate(_NON_ALNUM_TRANS).split())
 
         # Negative affinity: Web / Frontend vs 3D / Blender
         is_web_query = any(w in clean_q_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom"))
@@ -422,7 +426,7 @@ class HybridSemanticRetriever:
             "skill", "agent", "tool", "tools", "helper", "manager", "driven", "development",
             "application", "app", "module", "system"
         }
-        name_parts = [p for p in re.split(r'[-_:\s]+', r_name) if len(p) >= 2]
+        name_parts = [p for p in r_name.replace("-", " ").replace("_", " ").replace(":", " ").split() if len(p) >= 2]
         if len(name_parts) >= 2:
             anchor_parts = [p for p in name_parts if p not in generic_suffixes and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
             matched_generic = [p for p in name_parts if p in generic_suffixes]
