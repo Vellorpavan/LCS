@@ -240,7 +240,15 @@ class HybridSemanticRetriever:
         n = len(inventory_records)
         h = hash(
             tuple(
-                (id(r), getattr(r, "raw_content_digest", ""), getattr(r, "description", ""))
+                (
+                    id(r),
+                    getattr(r, "urn", ""),
+                    getattr(r, "raw_content_digest", ""),
+                    getattr(r, "raw_content", ""),
+                    getattr(r, "description", ""),
+                    getattr(r, "name", ""),
+                    getattr(r, "lifecycle_state", None),
+                )
                 for r in inventory_records
             )
         )
@@ -305,7 +313,8 @@ class HybridSemanticRetriever:
 
         # 2. Token & Subword Stemming Matches
         r_dig = getattr(record, "raw_content_digest", "")
-        sig_key = (r_dig, len(r_desc), r_name)
+        r_raw_full = getattr(record, "raw_content", "") or ""
+        sig_key = (r_dig, hash(r_desc), hash(r_raw_full), r_name)
         if getattr(record, "_cached_words_sig", None) == sig_key:
             r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
         else:

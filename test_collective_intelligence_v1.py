@@ -1658,6 +1658,107 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 ]
                 self.assertTrue(any("filler-cap-32" in x for x in sel1), f"Expected filler-cap-32 in {sel1} (plan keys: {list(p1.keys())})")
 
+    def test_20_gap_recognition_and_negative_domains(self) -> None:
+        ws = self._make_ws()
+        for sn, sd in [
+            ("setup-deploy", "Configure deployment settings for /land-and-deploy."),
+            ("python-scaffold", "Scaffold clean modern Python projects with pyproject.toml."),
+            ("verify", "Use when coding: run checks and tests until green."),
+        ]:
+            sdir = os.path.join(ws, ".agents", "skills", sn)
+            os.makedirs(sdir, exist_ok=True)
+            with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(f"---\nname: {sn}\ndescription: {sd}\n---\n# {sn}\n{sd}\n")
+
+        neg_objectives = [
+            "Deploy Pulumi CloudFormation multi-account AWS Transit Gateway mesh",
+            "Automate Ansible Nomad bare-metal datacenter cluster bootstrapping",
+            "Configure SAP S/4HANA ABAP payroll ledger posting workflow",
+            "Verify nonexistent_tachyon_core_404 hardware attestation",
+        ]
+        with self._build_ctx(ws) as ctx:
+            from lcs.intelligence.semantic_reasoner import SemanticReasoner
+            for obj in neg_objectives:
+                res = SemanticReasoner.reason_locally(obj, ctx.inventory, active_host="antigravity")
+                self.assertEqual([s.name for s in res.selections], [], f"False selection for {obj}: {res.selections}")
+                self.assertTrue(res.gaps, f"Expected gap for {obj}")
+                plan = ctx.call_me.plan_call_me(
+                    f"/call-me {obj}",
+                    workspace_root=ws,
+                    inputs={"acquisition_policy": "offline"},
+                )
+                self.assertEqual(plan["status"], "PLAN_BLOCKED", f"Expected PLAN_BLOCKED for {obj}, got {plan}")
+
+    def test_21_differential_indexed_vs_exhaustive_and_cache_invalidation(self) -> None:
+        from types import SimpleNamespace
+        from lcs.inventory.hybrid_retrieval import HybridSemanticRetriever
+
+        def make_rec(i: int, name: str | None = None, desc: str | None = None, raw: str | None = None, dig: str | None = None, state: str = "EXECUTABLE"):
+            nm = name or f"cap-{i:03d}"
+            ds = desc or f"Standard helper module {i} for routine chores"
+            rw = raw if raw is not None else ds
+            return SimpleNamespace(
+                urn=f"urn:lcs:skill:antigravity:{nm}",
+                name=nm,
+                display_name=nm.replace("-", " ").title(),
+                description=ds,
+                resource_type="skill",
+                raw_content=rw,
+                raw_content_digest=dig or f"dig-{i:03d}",
+                lifecycle_state=state,
+                tags=[],
+            )
+
+        recs = [make_rec(i) for i in range(120)]
+        recs[45] = make_rec(45, name="parquet-etl-pipeline", desc="Build columnar Parquet ETL batch pipelines with schema validation")
+        recs[75] = make_rec(75, name="sqlite-fts5-indexer", desc="Build SQLite FTS5 full-text search indexes and BM25 ranking")
+
+        # 1. Differential indexed vs exhaustive correctness
+        HybridSemanticRetriever._INDEX_CACHE.clear()
+        for q in [
+            "Build columnar Parquet ETL batch pipelines",
+            "SQLite FTS5 full-text search BM25",
+            "Build Parquet ETL and SQLite FTS5 search",
+        ]:
+            idx_names = [r.name for r in HybridSemanticRetriever.search(recs, q, limit=5)]
+            orig_fn = HybridSemanticRetriever._get_inverted_index
+            HybridSemanticRetriever._get_inverted_index = classmethod(lambda cls, r: (None, []))
+            try:
+                exh_names = [r.name for r in HybridSemanticRetriever.search(recs, q, limit=5)]
+            finally:
+                HybridSemanticRetriever._get_inverted_index = orig_fn
+            self.assertEqual(idx_names, exh_names, f"Indexed vs exhaustive mismatch for '{q}'")
+
+        # 2. Same-length description edit MUST invalidate both index cache & cached word tokens
+        old_desc = "aaaaaa bbbbbb cccccc"
+        new_desc = "marimba zither tabla"  # exact same length (20 chars)
+        self.assertEqual(len(old_desc), len(new_desc))
+        recs[60] = make_rec(60, name="marimba-zither", desc=old_desc, raw=old_desc, dig="dig-60")
+        self.assertEqual(HybridSemanticRetriever.search(recs, "tabla xylophone", limit=5), [])
+        recs[60].description = new_desc
+        recs[60].raw_content = new_desc
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "tabla zither", limit=5)], ["marimba-zither"])
+        self.assertEqual(HybridSemanticRetriever.search(recs, "aaaaaa bbbbbb", limit=5), [])
+
+        # 3. Name & metadata (display_name) change
+        recs[60].name = "acoustic-percussion-kit"
+        recs[60].display_name = "Acoustic Percussion Kit"
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "acoustic percussion", limit=5)], ["acoustic-percussion-kit"])
+
+        # 4. Raw content & digest change
+        recs[60].raw_content = "vibraphone glockenspiel chimes"
+        recs[60].raw_content_digest = "dig-60-v2"
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "acoustic percussion vibraphone glockenspiel", limit=5)], ["acoustic-percussion-kit"])
+
+        # 5. Middle-record replacement + reordering + capability removal + lifecycle/auth change
+        recs[60] = make_rec(60, name="kalimba-synth", desc="kalimba thumb piano synthesizer")
+        recs[20], recs[60] = recs[60], recs[20]
+        self.assertEqual([r.name for r in HybridSemanticRetriever.search(recs, "kalimba thumb piano", limit=5)], ["kalimba-synth"])
+        recs[20].lifecycle_state = "BLOCKED"
+        self.assertIn("kalimba-synth", [r.name for r in HybridSemanticRetriever.search(recs, "kalimba thumb piano", limit=5)])
+        del recs[20]
+        self.assertEqual(HybridSemanticRetriever.search(recs, "kalimba thumb piano", limit=5), [])
+
 
 if __name__ == "__main__":
     unittest.main()
