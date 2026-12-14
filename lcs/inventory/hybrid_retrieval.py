@@ -325,8 +325,8 @@ class HybridSemanticRetriever:
         if getattr(record, "_cached_words_sig", None) == sig_key:
             r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
         else:
-            r_name_words = frozenset(r_name.translate(_NON_ALNUM_TRANS).split())
-            r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split())
+            r_name_words = frozenset(r_name.translate(_NON_ALNUM_TRANS).split()) | frozenset(r_name.split())
+            r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split()) | frozenset(r_display.split())
             r_desc_words = frozenset(r_desc.translate(_NON_ALNUM_TRANS).split()) if r_desc else frozenset()
             r_raw_words = None
         r_tags = set(t.lower() for t in getattr(record, "tags", []))
