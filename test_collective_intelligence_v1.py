@@ -975,7 +975,7 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
                 f.write(f"---\nname: {sname}\ndescription: {desc}\n---\n# {sname}\n{desc}\n")
 
-        with self._build_ctx(ws) as ctx:
+        with unittest.mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT_ID": "ci-antigravity"}), self._build_ctx(ws) as ctx:
             by_name = {c.name: c for c in ctx.inventory.list_all()}
             plan = ctx.call_me.plan_call_me(
                 "/call-me Load TOML configs, validate TOML configs, and write README.md",
