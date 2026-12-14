@@ -232,6 +232,40 @@ class HybridSemanticRetriever:
     """
 
     MIN_ABSTAIN_THRESHOLD = 28.0
+    _INDEX_CACHE: Dict[Tuple[int, int, int], Tuple[Dict[str, Set[int]], Set[int]]] = {}
+
+    @classmethod
+    def _get_inverted_index(cls, inventory_records: List[Any]) -> Tuple[Dict[str, Set[int]], Set[int]]:
+        """Builds or reuses a bounded inverted token index for O(1) candidate narrowing."""
+        n = len(inventory_records)
+        if n < 64:
+            return {}, set()
+        sig = (n, id(inventory_records[0]), id(inventory_records[-1]))
+        cached = cls._INDEX_CACHE.get(sig)
+        if cached is not None:
+            return cached
+        idx_map: Dict[str, Set[int]] = {}
+        ws_indices: Set[int] = set()
+        for i, rec in enumerate(inventory_records):
+            if getattr(getattr(rec, "provenance", None), "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL"):
+                ws_indices.add(i)
+            text_blob = (
+                f"{getattr(rec, 'name', '')} {getattr(rec, 'display_name', '')} "
+                f"{getattr(rec, 'description', '') or ''} "
+                f"{' '.join(str(t) for t in (getattr(rec, 'tags', None) or []))} "
+                f"{(getattr(rec, 'raw_content', '') or '')[:1500]}"
+            ).lower()
+            for tok in re.split(r"[^a-z0-9]+", text_blob):
+                if len(tok) >= 2:
+                    s = idx_map.get(tok)
+                    if s is None:
+                        idx_map[tok] = {i}
+                    else:
+                        s.add(i)
+        if len(cls._INDEX_CACHE) >= 8:
+            cls._INDEX_CACHE.clear()
+        cls._INDEX_CACHE[sig] = (idx_map, ws_indices)
+        return idx_map, ws_indices
 
     @classmethod
     def score_record(
@@ -384,7 +418,7 @@ class HybridSemanticRetriever:
 
         # 6. Precedence Tier Boost
         tier = getattr(getattr(record, "provenance", None), "precedence_tier", "USER_GLOBAL")
-        if tier == "WORKSPACE":
+        if tier in ("WORKSPACE", "WORKSPACE_LOCAL"):
             score *= 1.25
         elif tier == "HOST":
             score *= 1.1
@@ -463,7 +497,26 @@ class HybridSemanticRetriever:
 
         scored_records: List[Tuple[float, Any]] = []
 
-        for record in inventory_records:
+        inv_index, ws_indices = cls._get_inverted_index(inventory_records)
+        if inv_index:
+            cand_indices: Set[int] = set(ws_indices)
+            lookup_terms: Set[str] = set()
+            for qt in query_tokens:
+                lookup_terms.add(qt.lower())
+                lookup_terms |= stem_token(qt)
+            for syn in expanded_synonyms:
+                for st in re.split(r"[^a-z0-9]+", syn.lower()):
+                    if len(st) >= 2:
+                        lookup_terms.add(st)
+            for term in lookup_terms:
+                hits = inv_index.get(term)
+                if hits:
+                    cand_indices |= hits
+            iter_records = (inventory_records[i] for i in sorted(cand_indices))
+        else:
+            iter_records = inventory_records
+
+        for record in iter_records:
             r_name = getattr(record, "name", "").lower()
             r_urn = getattr(record, "urn", "").lower()
 

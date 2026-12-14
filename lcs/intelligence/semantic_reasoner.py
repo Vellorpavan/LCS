@@ -166,15 +166,48 @@ class SemanticReasoner:
                 comma_parts.append(combined)
             if pending_prefix:
                 comma_parts.append(pending_prefix)
-            for part in comma_parts:
-                # 3. Split "Build X with Y" when Y is a distinct functional component
+            _action_verbs = {
+                "build", "create", "write", "design", "implement", "audit", "test", "verify",
+                "research", "compare", "analyze", "configure", "document", "author", "optimize",
+                "add", "run", "deploy", "scaffold", "setup", "install", "review", "check", "debug", "fix",
+            }
+            _distinct_noun_components = {
+                "test", "tests", "pytest", "unittest", "readme", "documentation", "docs",
+                "security", "audit", "ui", "frontend", "backend", "migration", "migrations",
+                "ci", "benchmark", "citations",
+            }
+            merged_comma: List[str] = []
+            for cp in comma_parts:
+                cp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", cp.lower()) if w]
+                if merged_comma and len(cp_words) <= 2 and not (set(cp_words) & (_action_verbs | _distinct_noun_components)):
+                    merged_comma[-1] = f"{merged_comma[-1]} and {cp}"
+                elif len(cp_words) == 1 and not merged_comma:
+                    pending_prefix = cp
+                else:
+                    merged_comma.append(cp)
+            if pending_prefix and merged_comma:
+                merged_comma[0] = f"{pending_prefix} and {merged_comma[0]}"
+            elif pending_prefix:
+                merged_comma.append(pending_prefix)
+
+            for part in merged_comma:
+                # 3. Split "Build X with Y" only when Y is a distinct functional component
                 with_parts = [
                     wp.strip()
                     for wp in re.split(r"\b(?:with|plus|including)\b", part, flags=re.IGNORECASE)
                     if len(wp.strip()) > 2
                 ]
-                if len(with_parts) > 1 and all(len(_extract_keywords(wp)) >= 1 for wp in with_parts):
-                    clauses.extend(with_parts)
+                if len(with_parts) > 1:
+                    kept_parts: List[str] = [with_parts[0]]
+                    for wp in with_parts[1:]:
+                        wp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", wp.lower()) if w]
+                        if len(wp_words) <= 3 and not (set(wp_words) & (_action_verbs | _distinct_noun_components)):
+                            kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
+                        elif len(_extract_keywords(wp)) >= 1:
+                            kept_parts.append(wp)
+                        else:
+                            kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
+                    clauses.extend(kept_parts)
                 else:
                     clauses.append(part)
 
@@ -555,6 +588,7 @@ class SemanticReasoner:
         "marketing", "campaign", "copywriter", "copywriting",
         "multiplatform", "kmp", "rea",
         "rag", "ragas", "embedding", "embeddings", "chunking", "vector", "blockchain",
+        "gaussdb", "mysql", "mongodb", "clickhouse", "dynamodb", "cassandra",
     }
     _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
@@ -633,6 +667,33 @@ class SemanticReasoner:
                 purpose_alignment="contradictory_domain",
                 deliverable_role="none",
                 contradiction_reason=f"Contradictory domain markers {sorted(unmatched_domain_markers)[:3]} absent from objective",
+                relevance_score=0.0,
+            )
+
+        if (
+            ("pytest" in c_name or "unittest" in c_name or "tdd" in c_name or "test-audit" in c_name or "test-runner" in c_name)
+            and not any(w in full_obj_words for w in ("test", "tests", "testing", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="unrequested_testing",
+                deliverable_role="none",
+                contradiction_reason="Testing capability is not requested by the objective.",
+                relevance_score=0.0,
+            )
+
+        if (
+            ("documentation-lookup" in c_name or "docs-lookup" in c_name)
+            and any(w in full_obj_words for w in ("write", "author", "readme", "build", "create"))
+            and not any(w in full_obj_words for w in ("lookup", "search", "find"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="lookup_vs_authoring",
+                deliverable_role="none",
+                contradiction_reason="Documentation lookup skill excluded for README/authoring objective.",
                 relevance_score=0.0,
             )
 
@@ -1096,7 +1157,8 @@ class SemanticReasoner:
             has_strong_req_cand = any(sc >= 50.0 for sc, _ in scored_candidates)
             if not has_strong_req_cand:
                 seen_sc = {m.urn for _, m in scored_candidates}
-                for m in all_records:
+                fallback_pool = all_records if len(all_records) <= 300 else HybridSemanticRetriever.search(all_records, req.text, limit=30)
+                for m in fallback_pool:
                     if m.urn in seen_sc or getattr(m, "resource_type", None) == ResourceType.AGENT or m.urn.endswith((":call-me", ":call_me")):
                         continue
                     if is_compatible_fn and not is_compatible_fn(m.urn, active_host):
@@ -1139,12 +1201,16 @@ class SemanticReasoner:
                     req_covered = True
                     continue
 
-                # Marginal contribution filter: once req is covered, only add another skill if it
-                # covers >= 2 genuinely uncovered requirement tokens AND is not redundant/low-scoring.
+                # Marginal contribution filter: once req is covered, allow complementary skills that cover
+                # uncovered requirement/intent tokens while pruning interchangeable same-domain duplicates.
                 if req_covered:
                     uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
                     newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
-                    if len(newly_covered) < 2 or best_score < top_req_score * 0.80 or m_dom in covered_domains_for_req:
+                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations"}
+                    covers_new_intent = bool(set(newly_covered) & _intent_toks) and (m_dom not in covered_domains_for_req)
+                    if m_dom in covered_domains_for_req:
+                        continue
+                    if not covers_new_intent and (len(newly_covered) < 2 or best_score < top_req_score * 0.70):
                         continue
 
                 covered_domains_for_req.add(m_dom)

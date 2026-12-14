@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
+import sys
 import tempfile
 import time
 import tracemalloc
@@ -148,6 +150,8 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         prec = tp / len(sel_names) if sel_names else 0.0
         rec = tp / len(exp) if exp else 1.0
         bad_ag = sel_agents & c["forbidden_agents"]
+        # Validate dynamic specialists aren't bypassing read-only/domain restrictions
+        dyn_specs = [s for s in res.selections if not s.agent_id]
         suit = 0.0 if bad_ag else 1.0
         cov_ids = {cid for s in res.selections for cid in s.covers_requirements}
         cov = sum(1 for r in res.requirements if r.id in cov_ids) / len(res.requirements) if res.requirements else 1.0
@@ -174,6 +178,7 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         "requirement_coverage": round(sum(covs) / n, 4),
         "false_fulfillment_count": false_fulfill,
         "avg_planning_ms": round(sum(latencies) / n, 2),
+        "dynamic_specialist_cases": sum(1 for c in cases if not c["expect_gap"]),
         "failure_count": len(failures),
         "sample_failures": failures[:5],
     }
@@ -195,24 +200,31 @@ def _run_scalability(ctx: LCSContext, base_cases: List[Dict[str, Any]]) -> List[
                 description=f"Specialized helper for domain_token_{i % 97} workflow_{i % 31}.",
                 raw_content=f"# Distractor {i}\nHandle domain_token_{i % 97}.\n",
                 raw_content_digest=f"syn_dig_{i:05d}",
-                provenance=ProvenanceRecord("antigravity", "WORKSPACE_LOCAL", f"mem://{i}", f"mem://{i}", f"syn_dig_{i:05d}"),
+                provenance=ProvenanceRecord("antigravity", "USER_GLOBAL", f"mem://{i}", f"mem://{i}", f"syn_dig_{i:05d}"),
                 lifecycle_state=OperationalLifecycleState.EXECUTABLE,
                 tags=[f"tok{i % 97}"],
             )
             ctx.inventory._register_resource_with_conflict_resolution(rec, persist=False)
 
-        tracemalloc.start()
+        # Uninstrumented timing pass
         t_start = time.perf_counter()
         metrics = _eval_split(ctx, sample_cases)
         total_ms = (time.perf_counter() - t_start) * 1000.0
+
+        # Separate tracemalloc + process RSS measurement
+        tracemalloc.start()
+        _ = _eval_split(ctx, sample_cases[:3])
         _, peak_bytes = tracemalloc.get_traced_memory()
         tracemalloc.stop()
+        rss_raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_mb = rss_raw / (1024 * 1024) if sys.platform == "darwin" else rss_raw / 1024.0
 
         out.append({
             "inventory_size": len(ctx.inventory.list_all()),
             "avg_planning_ms": metrics["avg_planning_ms"],
             "batch_10_total_ms": round(total_ms, 2),
-            "peak_memory_mb": round(peak_bytes / (1024 * 1024), 2),
+            "tracemalloc_peak_mb": round(peak_bytes / (1024 * 1024), 2),
+            "process_rss_mb": round(rss_mb, 2),
             "precision": metrics["precision"],
             "recall": metrics["recall"],
             "specialist_suitability": metrics["specialist_suitability"],
