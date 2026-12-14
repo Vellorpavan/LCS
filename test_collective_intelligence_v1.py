@@ -1557,6 +1557,17 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 workspace_root=ws,
             )
             self.assertEqual(r1["status"], "EXECUTION_RECORDED")
+            from lcs.sync.contract import ProjectContractManager
+            pcm = ProjectContractManager(ws)
+            c_rec = pcm.publish_contribution(
+                run_id=run_id,
+                contributor_role=st0["role"],
+                invocation_id="conv-safe-1",
+                kind="knowledge",
+                topic="safe_mod_api",
+                payload={"function": "val", "returns": 42},
+                target_roles=[st1["role"]],
+            )
 
             r2_fail = ctx.call_me.record_step_execution(
                 run_id=run_id, step_id=st1["step_id"], actual_role=st1["role"],
@@ -1576,6 +1587,12 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 run_id=run_id, step_id=st1["step_id"], actual_role=st1["role"],
                 invocation_id="conv-safe-2-fix", attempt_phase="repair", outcome="SUCCEEDED",
                 instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            pcm.acknowledge_context(
+                role=st1["role"],
+                invocation_id="conv-safe-2-fix",
+                contribution_ids=[c_rec["contribution_id"]],
+                run_id=run_id,
             )
             self.assertGreaterEqual(r2_fix["attempt_index"], 2)
             self.assertEqual(r2_fix["history_length"], r2_fix["attempt_index"])
