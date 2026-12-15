@@ -218,6 +218,20 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
         self.assertIn("chronicle-runbook", selected_names)
         self.assertNotIn("python-cli-testing", selected_names)
 
+    def test_08_requirement_decomposition_preserves_versions_numbered_lists_and_parentheticals(self) -> None:
+        reqs_num = SemanticReasoner.decompose_requirements(
+            "1. Audit FastAPI v0.115 JWT middleware 2. Write operator runbook with 10M-row latency notes"
+        )
+        self.assertEqual(len(reqs_num), 2)
+        self.assertIn("v0.115", reqs_num[0].text)
+        self.assertIn("10M-row", reqs_num[1].text)
+
+        reqs_paren = SemanticReasoner.decompose_requirements(
+            "Build a Python CLI tool with pytest tests and CLI examples (scenario 3)"
+        )
+        # Secondary noun phrase with parenthetical annotation stays attached rather than creating an ungrounded stub
+        self.assertTrue(all("examples (scenario 3)" not in r.text or "Python CLI" in r.text or "pytest" in r.text for r in reqs_paren), [r.text for r in reqs_paren])
+
 
 if __name__ == "__main__":
     unittest.main()

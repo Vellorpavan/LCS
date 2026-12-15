@@ -135,16 +135,18 @@ class SemanticReasoner:
         if not clean:
             return []
 
-        # 1. Split on explicit sequential or semicolon boundaries
+        # 1. Split on explicit sequential, semicolon, or numbered-list boundaries
         primary_chunks = [
             c.strip()
             for c in re.split(
-                r"\b(?:and\s+then|then|followed\s+by|afterwards|and\s+finally)\b|[;]",
+                r"\b(?:and\s+then|then|followed\s+by|afterwards|and\s+finally)\b|[;]|\n\s*\d+[.)]\s+|\s+(?=\d+[.)]\s+[A-Za-z])",
                 clean,
                 flags=re.IGNORECASE,
             )
             if len(c.strip()) > 2
         ]
+        # Strip leading numbering prefix like "1. " or "2) "
+        primary_chunks = [re.sub(r"^\d+[.)]\s+", "", c).strip() for c in primary_chunks if len(re.sub(r"^\d+[.)]\s+", "", c).strip()) > 2]
 
         clauses: List[str] = []
         for chunk in primary_chunks:
@@ -175,11 +177,17 @@ class SemanticReasoner:
             _distinct_noun_components = {
                 "test", "tests", "pytest", "unittest", "readme", "documentation", "docs",
                 "security", "audit", "ui", "frontend", "backend", "migration", "migrations",
-                "ci", "benchmark", "citations",
+                "ci", "benchmark",
             }
+            def _core_clause_words(text: str) -> List[str]:
+                # Exclude trailing/incidental parenthetical annotations when measuring clause weight,
+                # while keeping meaningful version numbers, identifiers, and quantities intact.
+                stripped = re.sub(r"\([^)]{1,40}\)", " ", text)
+                return [w for w in re.split(r"[^a-z0-9_+#.-]+", stripped.lower()) if w]
+
             merged_comma: List[str] = []
             for cp in comma_parts:
-                cp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", cp.lower()) if w]
+                cp_words = _core_clause_words(cp)
                 has_distinct_file = any(w.startswith(("test_", "spec_")) or w.endswith((".py", ".ts", ".js", ".md")) for w in cp_words)
                 is_non_test_modifier = ("test" in cp_words and any(w in cp_words for w in ("matrices", "matrix", "cases", "fixtures", "data")) and not (set(cp_words) & _action_verbs - {"test"}))
                 if merged_comma and len(cp_words) <= 2 and not has_distinct_file and (is_non_test_modifier or not (set(cp_words) & (_action_verbs | _distinct_noun_components))):
@@ -203,10 +211,10 @@ class SemanticReasoner:
                 if len(with_parts) > 1:
                     kept_parts: List[str] = [with_parts[0]]
                     for wp in with_parts[1:]:
-                        wp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", wp.lower()) if w]
+                        wp_words = _core_clause_words(wp)
                         if len(wp_words) <= 3 and not (set(wp_words) & (_action_verbs | _distinct_noun_components)):
                             kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
-                        elif len(_extract_keywords(wp)) >= 1:
+                        elif len(_extract_keywords(re.sub(r"\([^)]{1,40}\)", " ", wp))) >= 1 and (set(wp_words) & (_action_verbs | _distinct_noun_components)):
                             kept_parts.append(wp)
                         else:
                             kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
