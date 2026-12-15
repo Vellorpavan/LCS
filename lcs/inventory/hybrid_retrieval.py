@@ -133,6 +133,20 @@ TECHNICAL_SYNONYMS: Dict[str, List[str]] = {
     "assembly": ["app-assembly"],
 }
 
+# Tight bidirectional semantic concept groups for description-first discovery
+_CONCEPT_SYNONYM_GROUPS: Tuple[Tuple[str, ...], ...] = (
+    ("video", "videos", "motion", "animation", "animated", "animate", "mp4", "storyboard"),
+    ("chart", "charts", "graph", "plot", "visualization", "visualize", "diagram"),
+    ("documentation", "docs", "readme", "runbook", "manual"),
+    ("database", "sql", "schema", "migration", "migrations", "ddl"),
+)
+
+for _grp in _CONCEPT_SYNONYM_GROUPS:
+    for _term in _grp:
+        _existing = TECHNICAL_SYNONYMS.get(_term, [])
+        _merged = list(dict.fromkeys([*_existing, *(w for w in _grp if w != _term)]))
+        TECHNICAL_SYNONYMS[_term] = _merged
+
 # Multi-word Domain Phrase Mappings for Disambiguation
 TECHNICAL_PHRASES: Dict[str, List[str]] = {
     "architectural visualization": ["archviz", "rendering"],
@@ -348,8 +362,8 @@ class HybridSemanticRetriever:
             score += 120.0
         elif clean_query in r_name or clean_query in r_display:
             score += 60.0
-        elif clean_query in r_desc and len(clean_query) >= 5:
-            score += 35.0
+        if clean_query in r_desc and len(clean_query) >= 5:
+            score += 45.0
 
         # 2. Token & Subword Stemming Matches
         r_dig = getattr(record, "raw_content_digest", "")
@@ -370,29 +384,20 @@ class HybridSemanticRetriever:
         r_tags = {t.lower() for t in r_tags_raw} if r_tags_raw else ()
 
         all_matched_tokens = 0
+        desc_matched_tokens = 0
+        raw_matched_tokens = 0
         raw_bonus = 0.0
+        sparse_desc = len(r_desc) < 40
         for token in query_tokens:
             variants = stem_token(token)
             token_matched = False
             is_gen_tok = token.lower() in _GENERIC_NAME_TOKS
 
-            # Name match (highest weight for specific domain tokens; bounded for generic suffix tokens)
-            if any(v in r_name_words for v in variants):
-                score += 8.0 if is_gen_tok else 30.0
-                token_matched = True
-            elif any(any(v in w for w in r_name_words if len(v) >= 4) for v in variants):
-                score += 5.0 if is_gen_tok else 18.0
-                token_matched = True
-
-            # Display name match
-            if any(v in r_display_words for v in variants):
-                score += 5.0 if is_gen_tok else 20.0
-                token_matched = True
-
-            # Description match
+            # Description match (primary functional signal)
             if any(v in r_desc_words for v in variants):
-                score += 12.0
+                score += 10.0 if is_gen_tok else 20.0
                 token_matched = True
+                desc_matched_tokens += 1
             elif r_raw_full:
                 if r_raw_words is None:
                     r_raw = r_raw_full[:1500].lower()
@@ -404,36 +409,54 @@ class HybridSemanticRetriever:
                         except Exception:
                             pass
                 if r_raw_words and any(v in r_raw_words for v in variants):
-                    raw_bonus += 5.0
+                    raw_bonus += 9.0 if sparse_desc else 5.0
                     token_matched = True
+                    raw_matched_tokens += 1
+
+            # Name match (supporting identifier signal)
+            if any(v in r_name_words for v in variants):
+                score += 8.0 if is_gen_tok else 28.0
+                token_matched = True
+            elif any(any(v in w for w in r_name_words if len(v) >= 4) for v in variants):
+                score += 5.0 if is_gen_tok else 16.0
+                token_matched = True
+
+            # Display name match (supporting identifier signal)
+            if any(v in r_display_words for v in variants):
+                score += 5.0 if is_gen_tok else 18.0
+                token_matched = True
 
             # Tag match
             if any(any(v == tag or v in tag for tag in r_tags) for v in variants):
-                score += 20.0
+                score += 18.0
                 token_matched = True
 
             if token_matched:
                 all_matched_tokens += 1
 
-        score += min(raw_bonus, 15.0)
+        score += min(raw_bonus, 30.0 if sparse_desc else 18.0)
 
         # Token coverage boost
         if query_tokens and all_matched_tokens > 0:
             coverage_ratio = all_matched_tokens / len(query_tokens)
             score *= (1.0 + 0.5 * coverage_ratio)
 
-        # 3. Domain Synonym Matches
+        # 3. Domain & Concept Synonym Matches (description-first)
+        syn_desc_hits = 0
         for syn in expanded_synonyms:
-            if syn in r_name or syn in r_display or syn in r_urn:
-                score += 45.0
+            if syn in r_desc_words or (len(syn) >= 5 and syn in r_desc):
+                score += 24.0
+                syn_desc_hits += 1
+            elif syn in r_name or syn in r_display or syn in r_urn:
+                score += 22.0
             elif syn in r_tags:
-                score += 35.0
-            elif syn in r_desc:
-                score += 20.0
+                score += 22.0
 
-        # 4. Character N-Gram Fuzzy Overlap
+        # 4. Character N-Gram Fuzzy Overlap (both name and description)
         r_name_ngrams = get_character_ngrams(r_name, 3)
-        sim = ngram_jaccard(query_ngrams, r_name_ngrams)
+        sim_name = ngram_jaccard(query_ngrams, r_name_ngrams)
+        sim_desc = ngram_jaccard(query_ngrams, get_character_ngrams(r_desc[:180], 3)) if r_desc else 0.0
+        sim = max(sim_name, sim_desc)
         if sim > 0.2:
             score += sim * 40.0
 
@@ -450,11 +473,12 @@ class HybridSemanticRetriever:
                 score *= 0.15
 
         # Generalized Unmatched-Anchor Penalty:
-        # If a compound capability name (e.g. 'jira-integration', 'django-tdd', 'mailtrap-email-integration')
-        # has domain-specific anchor tokens that are completely absent from the query and expanded synonyms,
-        # while only a generic suffix ('integration', 'patterns', 'testing', etc.) matched, penalize heavily.
+        # Penalize compound names with unmatched domain anchors unless the description
+        # (or full instructions when description is sparse) covers a majority of the query.
         name_parts = [p for p in r_name.replace("-", " ").replace("_", " ").replace(":", " ").split() if len(p) >= 2]
-        if len(name_parts) >= 2:
+        req_majority = max(2, (len(query_tokens) + 1) // 2) if query_tokens else 2
+        strong_desc_hit = (desc_matched_tokens + syn_desc_hits) >= req_majority or (sparse_desc and raw_matched_tokens >= req_majority)
+        if len(name_parts) >= 2 and not strong_desc_hit:
             anchor_parts = [p for p in name_parts if p not in _GENERIC_SUFFIXES and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
             matched_generic = [p for p in name_parts if p in _GENERIC_SUFFIXES]
             if anchor_parts and matched_generic:

@@ -1,0 +1,223 @@
+"""
+Focused Positive & Negative Regression Tests for Description-First Semantic Capability Discovery.
+Covers:
+1. Relevant description with completely unrelated skill name.
+2. Relevant description with an abbreviated skill name.
+3. Objective and description using different terminology with equivalent meaning.
+4. Relevant skill with no exact name-token overlap.
+5. Misleading skill name with irrelevant description (negative).
+6. Generic keyword overlap but unrelated functionality (negative).
+7. Multiple complementary skills discovered through their descriptions.
+8. Relevant skills not excluded by name-only domain guards.
+9. Missing or inaccurate descriptions requiring full-instruction qualification.
+"""
+
+import hashlib
+import os
+import shutil
+import tempfile
+import unittest
+
+from lcs.intelligence.capability_profile import extract_capability_profile
+from lcs.intelligence.semantic_reasoner import SemanticReasoner
+from lcs.inventory.hybrid_retrieval import HybridSemanticRetriever
+from types import SimpleNamespace
+from lcs.inventory.inventory import ResourceType, UnifiedResourceRecord
+from lcs.config import LCSConfig
+from lcs.context import LCSContext
+from lcs.interface.entry_point import CallMeInterface
+
+
+def _make_record(
+    name: str,
+    description: str,
+    raw_content: str = "",
+    tier: str = "WORKSPACE_LOCAL",
+) -> UnifiedResourceRecord:
+    body = raw_content or f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\n{description}\n"
+    return UnifiedResourceRecord(
+        urn=f"urn:lcs:skill:test:{name}",
+        name=name,
+        display_name=name,
+        description=description,
+        resource_type=ResourceType.SKILL,
+        raw_content=body,
+        raw_content_digest=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        provenance=SimpleNamespace(precedence_tier=tier),
+    )
+
+
+def _write_skill(ws: str, name: str, description: str, body: str = "") -> None:
+    d = os.path.join(ws, ".agents", "skills", name)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write(f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n\n{description}\n{body}\n")
+
+
+class TestDescriptionFirstDiscovery(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tempdirs = []
+        self._prev_home = os.environ.get("HOME")
+
+    def tearDown(self) -> None:
+        if self._prev_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._prev_home
+        for td in self._tempdirs:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def _mk_ws(self) -> str:
+        td = tempfile.mkdtemp(prefix="lcs_desc_first_")
+        self._tempdirs.append(td)
+        home = tempfile.mkdtemp(prefix="lcs_desc_home_")
+        self._tempdirs.append(home)
+        os.environ["HOME"] = home
+        return td
+
+    def test_01_unrelated_and_abbreviated_skill_names_discovered_by_description(self) -> None:
+        records = [
+            _make_record(
+                "aurora-forge",
+                "Generates programmatic animated product videos with timeline keyframes and MP4 export.",
+            ),
+            _make_record(
+                "pg-mig-hlp",
+                "Validates PostgreSQL database schema migrations for locking hazards and rollback safety.",
+            ),
+            _make_record(
+                "unrelated-noise",
+                "Manages Kubernetes Helm charts for bare-metal clusters.",
+            ),
+        ]
+        hits_video = HybridSemanticRetriever.search(records, "Create an animated product video", limit=5)
+        self.assertTrue(any(r.name == "aurora-forge" for r in hits_video), f"Expected aurora-forge in {[r.name for r in hits_video]}")
+
+        hits_mig = HybridSemanticRetriever.search(records, "Review PostgreSQL schema migrations", limit=5)
+        self.assertTrue(any(r.name == "pg-mig-hlp" for r in hits_mig), f"Expected pg-mig-hlp in {[r.name for r in hits_mig]}")
+
+    def test_02_equivalent_terminology_without_exact_name_overlap(self) -> None:
+        rec = _make_record(
+            "kinetix-composer",
+            "Programmatic motion graphics, storyboard timelines, and MP4 rendering for product launches.",
+            "## Workflow\n1. Define storyboard timeline\n2. Render MP4 frames\n",
+        )
+        hits = HybridSemanticRetriever.search([rec], "Create an animated product video", limit=5)
+        self.assertEqual([r.name for r in hits], ["kinetix-composer"])
+
+        verdict = SemanticReasoner.assess_semantic_eligibility(
+            name=rec.name,
+            description=rec.description,
+            instructions=rec.raw_content,
+            requirement_text="Create an animated product video",
+            objective="Create an animated product video",
+        )
+        self.assertTrue(verdict.eligible, verdict.contradiction_reason)
+
+    def test_03_misleading_name_with_irrelevant_description_rejected(self) -> None:
+        misleading = _make_record(
+            "python-cli-testing",
+            "Automates Salesforce Apex triggers and CRM sandbox deployments.",
+        )
+        verdict = SemanticReasoner.assess_semantic_eligibility(
+            name=misleading.name,
+            description=misleading.description,
+            instructions=misleading.raw_content,
+            requirement_text="Build a Python CLI tool with pytest tests",
+            objective="Build a Python CLI tool with pytest tests",
+        )
+        self.assertFalse(verdict.eligible)
+        self.assertEqual(verdict.purpose_alignment, "misleading_name_irrelevant_description")
+
+    def test_04_generic_keyword_overlap_unrelated_functionality_rejected(self) -> None:
+        generic = _make_record(
+            "deployment-helper",
+            "Manages Kubernetes Helm charts and cluster ingress for bare-metal clusters.",
+        )
+        verdict = SemanticReasoner.assess_semantic_eligibility(
+            name=generic.name,
+            description=generic.description,
+            instructions=generic.raw_content,
+            requirement_text="Write a Python script to parse CSV invoices",
+            objective="Write a Python script to parse CSV invoices",
+        )
+        self.assertFalse(verdict.eligible)
+
+    def test_05_name_domain_guard_does_not_exclude_valid_description(self) -> None:
+        rec = _make_record(
+            "rust-json-formatter",
+            "Formats, validates, and pretty-prints JSON payloads and configuration files.",
+            "## Workflow\n1. Parse JSON input\n2. Validate schema and format output\n",
+        )
+        verdict = SemanticReasoner.assess_semantic_eligibility(
+            name=rec.name,
+            description=rec.description,
+            instructions=rec.raw_content,
+            requirement_text="Format and validate JSON configuration payloads",
+            objective="Format and validate JSON configuration payloads",
+        )
+        self.assertTrue(verdict.eligible, verdict.contradiction_reason)
+
+    def test_06_missing_or_sparse_description_qualified_via_full_instructions(self) -> None:
+        full_inst = (
+            "---\nname: spec-kit-x\ndescription: Utility\n---\n\n# spec-kit-x\n\n"
+            "## Workflow\n"
+            "1. Parse OpenAPI YAML specifications and endpoint contracts.\n"
+            "2. Validate request/response schemas and generate compatibility report.\n"
+            "## Inputs\n- OpenAPI YAML file path\n"
+            "## Outputs\n- Endpoint compatibility report\n"
+        )
+        rec = _make_record("spec-kit-x", "Utility", raw_content=full_inst)
+        prof = extract_capability_profile(rec)
+        self.assertTrue(len(prof.workflow_steps) >= 2)
+        self.assertTrue(len(prof.inputs) >= 1)
+        self.assertTrue(len(prof.outputs) >= 1)
+
+        hits = HybridSemanticRetriever.search([rec], "Validate OpenAPI YAML endpoint contracts", limit=5)
+        self.assertEqual([r.name for r in hits], ["spec-kit-x"])
+
+        verdict = SemanticReasoner.assess_semantic_eligibility(
+            name=rec.name,
+            description=rec.description,
+            instructions=rec.raw_content,
+            requirement_text="Validate OpenAPI YAML endpoint contracts",
+            objective="Validate OpenAPI YAML endpoint contracts",
+        )
+        self.assertTrue(verdict.eligible, verdict.contradiction_reason)
+
+    def test_07_end_to_end_plan_call_me_discovers_complementary_skills_by_description(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "kntx-motion",
+            "Programmatic animated product video and motion graphics rendering to MP4.",
+            "## Workflow\n1. Build storyboard timeline\n2. Render MP4 product video\n",
+        )
+        _write_skill(
+            ws,
+            "chronicle-runbook",
+            "Authors operator documentation, release guides, and usage manuals.",
+            "## Workflow\n1. Summarize usage steps\n2. Write concise documentation guide\n",
+        )
+        _write_skill(
+            ws,
+            "python-cli-testing",
+            "Automates Salesforce Apex triggers and CRM sandbox deployments.",
+        )
+
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            ci = CallMeInterface(ctx, environment="antigravity")
+            res = ci.plan_call_me("Create an animated product video and write usage documentation")
+        self.assertEqual(res.get("status"), "PLAN_READY", res)
+        selected_names = {s.get("name") or s.get("capability_urn", "").split(":")[-1] for s in res.get("selected_capabilities", [])}
+        if not selected_names:
+            selected_names = {s.get("capability_urn", "").split(":")[-1] for s in res.get("steps", [])}
+        self.assertIn("kntx-motion", selected_names)
+        self.assertIn("chronicle-runbook", selected_names)
+        self.assertNotIn("python-cli-testing", selected_names)
+
+
+if __name__ == "__main__":
+    unittest.main()

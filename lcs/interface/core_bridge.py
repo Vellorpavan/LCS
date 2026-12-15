@@ -1349,6 +1349,7 @@ class LCSCoreBridge:
 
             explicit_ifaces = (host_decision or {}).get("shared_interfaces") if isinstance(host_decision, dict) else None
             if isinstance(explicit_ifaces, list) and explicit_ifaces:
+                explicit_names = {str(i.get("name")) for i in explicit_ifaces if isinstance(i, dict) and i.get("name")}
                 for iface in explicit_ifaces:
                     if not isinstance(iface, dict) or not iface.get("name") or not iface.get("provider"):
                         raise ValueError(f"Invalid shared_interfaces entry: {iface}")
@@ -1361,6 +1362,9 @@ class LCSCoreBridge:
                         consumer_components=resolved_consumers,
                         validate_components=True,
                     )
+                if "AppIntegrationContract" not in explicit_names and "AppIntegrationContract" in (contract_mgr.contract.get("interfaces") or {}):
+                    contract_mgr.contract["interfaces"].pop("AppIntegrationContract", None)
+                    contract_mgr._save()
             elif len(steps) >= 2:
                 producers = [s["step_id"] for s in steps if s.get("phase_rank", 0) == 0]
                 consumers = [s["step_id"] for s in steps if s.get("phase_rank", 0) > 0]

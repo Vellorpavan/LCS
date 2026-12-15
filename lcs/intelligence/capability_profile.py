@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 @dataclass
@@ -37,6 +37,10 @@ class CapabilityProfile:
     responsibility: str = "general"
     context_anchors: List[str] = field(default_factory=list)
     related_capabilities: List[str] = field(default_factory=list)
+    supported_tasks: List[str] = field(default_factory=list)
+    inputs: List[str] = field(default_factory=list)
+    outputs: List[str] = field(default_factory=list)
+    applicability_conditions: List[str] = field(default_factory=list)
     supports_informational: bool = False
     supports_implementation: bool = False
     supports_verification: bool = False
@@ -63,6 +67,10 @@ class CapabilityProfile:
             "responsibility": self.responsibility,
             "context_anchors": self.context_anchors,
             "related_capabilities": self.related_capabilities,
+            "supported_tasks": self.supported_tasks,
+            "inputs": self.inputs,
+            "outputs": self.outputs,
+            "applicability_conditions": self.applicability_conditions,
             "supports_informational": self.supports_informational,
             "supports_implementation": self.supports_implementation,
             "supports_verification": self.supports_verification,
@@ -105,12 +113,40 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     tags = [str(t).lower() for t in (getattr(record, "tags", None) or [])]
     cats = [str(c).lower() for c in (getattr(record, "categories", None) or [])]
 
-    combined = f"{name} {desc} {raw[:1500]}".lower()
-    purpose = desc or (raw.splitlines()[0].strip("# ").strip() if raw else f"Execute {name}")
+    combined = f"{desc} {raw} {name}".lower()
+    fm_description = ""
+    if raw.lstrip().startswith("---"):
+        fm_end_idx = raw.find("\n---", 3)
+        if fm_end_idx != -1:
+            for fm_l in raw[3:fm_end_idx].splitlines():
+                if fm_l.strip().lower().startswith("description:"):
+                    fm_description = fm_l.split(":", 1)[1].strip().strip("\"'")
+                    break
+    first_body_line = ""
+    if raw:
+        body_text = raw
+        if raw.lstrip().startswith("---"):
+            fm_end_idx = raw.find("\n---", 3)
+            if fm_end_idx != -1:
+                body_text = raw[fm_end_idx + 4:]
+        for bl in body_text.splitlines():
+            s_bl = bl.strip().lstrip("# ").strip()
+            if s_bl:
+                first_body_line = s_bl
+                break
+    purpose = desc or fm_description or first_body_line or f"Execute {name}"
 
     prerequisites = _extract_section_bullets(raw, ("prerequisite", "require", "depend"))
     limitations = _extract_section_bullets(raw, ("limitation", "constraint", "caveat", "not for", "when not"))
     permissions = _extract_section_bullets(raw, ("permission", "security", "access", "tool"))
+    supported_tasks = _extract_section_bullets(raw, ("task", "capabilit", "use case", "supported", "what this"))
+    inputs = _extract_section_bullets(raw, ("input", "parameter", "argument"))
+    outputs = _extract_section_bullets(raw, ("output", "deliverable", "return", "artifact"))
+    applicability_conditions = _extract_section_bullets(raw, ("when to use", "applicab", "trigger"))
+    if not applicability_conditions and desc:
+        for seg in re.split(r"[.;]", desc):
+            if any(m in seg.lower() for m in ("use when", "when ", "for ", "designed for", "ideal for")):
+                applicability_conditions.append(seg.strip()[:160])
 
     # Parse frontmatter tools & read-only / execution restrictions from full instructions
     declared_tools: List[str] = []
@@ -221,12 +257,13 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     if any(w in combined for w in ("readme", "documentation", "docs", "tutorial", "changelog", "markdown")):
         domains.add("documentation")
 
-    # Prioritize primary domain semantically rather than alphabetically
-    if "engineering" in domains and any(w in name.lower() for w in ("scaffold", "assembly", "builder", "python", "api", "backend", "frontend", "cli")):
+    # Prioritize primary domain semantically from description/purpose first, name as supporting signal
+    desc_purpose_l = f"{desc} {purpose}".lower()
+    if "engineering" in domains and any(w in f"{desc_purpose_l} {name.lower()}" for w in ("scaffold", "assembly", "builder", "python", "api", "backend", "frontend", "cli")):
         ordered_domains = ["engineering"] + sorted(domains - {"engineering"})
-    elif "verification" in domains and any(w in name.lower() for w in ("test", "qa", "verify", "audit", "review")):
+    elif "verification" in domains and any(w in f"{desc_purpose_l} {name.lower()}" for w in ("test", "qa", "verify", "audit", "review")):
         ordered_domains = ["verification"] + sorted(domains - {"verification"})
-    elif "research" in domains and any(w in name.lower() for w in ("research", "literature", "evidence", "synthes")):
+    elif "research" in domains and any(w in f"{desc_purpose_l} {name.lower()}" for w in ("research", "literature", "evidence", "synthes")):
         ordered_domains = ["research"] + sorted(domains - {"research"})
     else:
         ordered_domains = sorted(domains)
@@ -251,6 +288,10 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         responsibility=responsibility,
         context_anchors=context_anchors,
         related_capabilities=related,
+        supported_tasks=supported_tasks[:8],
+        inputs=inputs[:6],
+        outputs=outputs[:6],
+        applicability_conditions=applicability_conditions[:6],
         supports_informational="research" in domains or any(w in combined for w in ("explain", "summarize", "compare", "investigate", "evaluate")),
         supports_implementation="engineering" in domains,
         supports_verification="verification" in domains,
