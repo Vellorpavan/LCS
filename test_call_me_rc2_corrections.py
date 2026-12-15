@@ -213,7 +213,7 @@ class TestCallMeRC2Corrections(unittest.TestCase):
         mgr.mark_component_adapted(
             comps[1],
             actor_role="specialist",
-            invocation_id="subagent-adapt-123",
+            invocation_id=f"subagent-{comps[1]}",
             adaptation_evidence={"updated_files": [comps[1]], "contract_version": mgr.version},
             require_evidence=True,
         )
@@ -222,9 +222,40 @@ class TestCallMeRC2Corrections(unittest.TestCase):
                 run_id=run_id,
                 step_id=s["step_id"],
                 actual_role=s["role"],
-                invocation_id="subagent-adapt-123",
+                invocation_id=f"subagent-{s['step_id']}",
                 instructions_supplied=True,
                 instructions_applied=True,
+                applied_workflow_steps=list(s.get("required_workflow_steps") or []) or None,
+                resources_used=list(s.get("required_resources") or []) or None,
+                workspace_root=self.workspace,
+            )
+        if (plan.get("verification_criteria") or {}).get("require_collective_sync") and len(plan.get("steps", [])) >= 2:
+            steps_list = plan["steps"]
+            target_roles = [s["role"] for s in steps_list[1:] if s["role"] != steps_list[0]["role"]]
+            mgr.publish_contribution(
+                contributor_role=steps_list[0]["role"],
+                invocation_id=f"subagent-{steps_list[0]['step_id']}",
+                kind="decision",
+                topic="telemetry-api-contract",
+                payload={"schema_version": 2, "entrypoint": "telemetry_service.py"},
+                target_roles=target_roles,
+                run_id=run_id,
+                plan_revision=0,
+            )
+            for s in steps_list[1:]:
+                mgr.get_relevant_context(
+                    s["role"],
+                    invocation_id=f"subagent-{s['step_id']}",
+                    record_delivery=True,
+                    run_id=run_id,
+                )
+        if (plan.get("independent_review") or {}).get("required"):
+            self.ctx.call_me.record_independent_review(
+                run_id=run_id,
+                reviewer_role="independent-reviewer",
+                invocation_id="subagent-independent-review",
+                reviewed_files=list(plan["verification_criteria"]["expected_files"]),
+                decision="APPROVE",
                 workspace_root=self.workspace,
             )
         res_ok = self.ctx.call_me.verify_deliverables(run_id=run_id, workspace_root=self.workspace)

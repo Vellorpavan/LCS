@@ -12,6 +12,8 @@ Local-first hybrid retrieval combining:
 Zero external paid API keys or heavy GPU runtimes required.
 """
 
+from collections import defaultdict
+import functools
 import re
 import math
 from typing import Dict, Any, List, Set, Tuple, Optional
@@ -155,6 +157,8 @@ TECH_SHORT_TOKENS: Set[str] = {
     "go", "c", "r", "js", "ts", "ci", "cd", "ui", "ux", "qa", "db", "ai", "pr"
 }
 
+_NON_ALNUM_TRANS = str.maketrans({c: " " for c in "!@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~"})
+
 STOPWORDS = {
     "a", "an", "the", "in", "on", "of", "for", "to", "at", "by", "from",
     "with", "and", "or", "as", "is", "are", "was", "were", "be", "been",
@@ -168,7 +172,8 @@ STOPWORDS = {
 }
 
 
-def stem_token(token: str) -> Set[str]:
+@functools.lru_cache(maxsize=8192)
+def stem_token(token: str) -> frozenset[str]:
     """Generates morphological stemmed variants of a token."""
     variants = {token}
     t = token.lower()
@@ -204,15 +209,18 @@ def stem_token(token: str) -> Set[str]:
         variants.update({"visualization", "archviz"})
     if t in ("dashboard", "dashboards"):
         variants.update({"dashboard", "dashboard-builder"})
-    return variants
+    return frozenset(variants)
 
 
-def get_character_ngrams(text: str, n: int = 3) -> Set[str]:
+_STRIP_NON_ALNUM_TRANS = str.maketrans("", "", " !@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~\t\n\r")
+
+@functools.lru_cache(maxsize=8192)
+def get_character_ngrams(text: str, n: int = 3) -> frozenset[str]:
     """Extracts character n-grams from text for subword/fuzzy matching."""
-    clean = re.sub(r'[^a-z0-9]', '', text.lower())
+    clean = text.lower().translate(_STRIP_NON_ALNUM_TRANS)
     if len(clean) < n:
-        return {clean} if clean else set()
-    return {clean[i:i+n] for i in range(len(clean) - n + 1)}
+        return frozenset({clean}) if clean else frozenset()
+    return frozenset(clean[i:i+n] for i in range(len(clean) - n + 1))
 
 
 def ngram_jaccard(s1: Set[str], s2: Set[str]) -> float:
@@ -220,8 +228,28 @@ def ngram_jaccard(s1: Set[str], s2: Set[str]) -> float:
     if not s1 or not s2:
         return 0.0
     intersection = len(s1 & s2)
-    union = len(s1 | s2)
+    if not intersection:
+        return 0.0
+    union = len(s1) + len(s2) - intersection
     return intersection / union if union > 0 else 0.0
+
+
+_GENERIC_NAME_TOKS = frozenset({
+    "workflow", "workflows", "guide", "guides", "style", "genre", "mode",
+    "patterns", "service", "module", "system", "app", "application",
+    "tool", "tools", "plugin", "helper", "manager", "resolver",
+    "action", "actions", "generate", "scaffold", "skill", "skills",
+    "agent", "agents", "readme", "capability",
+})
+
+_GENERIC_SUFFIXES = frozenset({
+    "integration", "patterns", "testing", "test", "tdd", "security", "verification",
+    "verify", "ops", "builder", "guide", "style", "mood", "worlds", "pipeline",
+    "workflow", "review", "audit", "setup", "clean", "sync", "check", "export",
+    "import", "sim", "artist", "service", "engine", "cli", "mcp", "api", "plugin",
+    "skill", "agent", "tool", "tools", "helper", "manager", "driven", "development",
+    "application", "app", "module", "system",
+})
 
 
 class HybridSemanticRetriever:
@@ -232,6 +260,72 @@ class HybridSemanticRetriever:
     """
 
     MIN_ABSTAIN_THRESHOLD = 28.0
+    _INDEX_CACHE: Dict[Tuple[int, int], Tuple[Dict[str, Set[int]], Set[int]]] = {}
+
+    @staticmethod
+    @functools.lru_cache(maxsize=256)
+    def _get_query_flags(clean_query: str) -> Tuple[bool, bool]:
+        cq_words = set(clean_query.translate(_NON_ALNUM_TRANS).split())
+        is_web = any(w in cq_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom"))
+        is_3d = any(w in cq_words for w in ("3d", "blender", "mesh", "model", "sculpt", "retopology", "pbr", "render", "godot", "unreal"))
+        return is_web, is_3d
+
+    @staticmethod
+    @functools.lru_cache(maxsize=256)
+    def _get_query_vocab(clean_query: str, query_tokens: Tuple[str, ...], expanded_synonyms: frozenset[str]) -> frozenset[str]:
+        qv = set(clean_query.translate(_NON_ALNUM_TRANS).split()) | {t.lower() for t in query_tokens} | set(expanded_synonyms)
+        for qt in query_tokens:
+            qv |= stem_token(qt)
+        return frozenset(qv)
+
+    @classmethod
+    def _compute_records_signature(cls, inventory_records: List[Any]) -> Tuple[int, int]:
+        """Collision-resistant signature over order, object identity, URN, and content digest."""
+        n = len(inventory_records)
+        h = hash(
+            tuple(
+                (
+                    id(r),
+                    getattr(r, "urn", ""),
+                    getattr(r, "raw_content_digest", ""),
+                    getattr(r, "raw_content", ""),
+                    getattr(r, "description", ""),
+                    getattr(r, "name", ""),
+                    getattr(r, "lifecycle_state", None),
+                )
+                for r in inventory_records
+            )
+        )
+        return (n, h)
+
+    @classmethod
+    def _get_inverted_index(cls, inventory_records: List[Any]) -> Tuple[Dict[str, Set[int]], Set[int]]:
+        """Builds or reuses a bounded inverted token index for O(1) candidate narrowing."""
+        n = len(inventory_records)
+        if n < 64:
+            return {}, set()
+        sig = cls._compute_records_signature(inventory_records)
+        cached = cls._INDEX_CACHE.get(sig)
+        if cached is not None:
+            return cached
+        idx_map: Dict[str, Set[int]] = defaultdict(set)
+        ws_indices: Set[int] = set()
+        for i, rec in enumerate(inventory_records):
+            if getattr(getattr(rec, "provenance", None), "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL"):
+                ws_indices.add(i)
+            text_blob = (
+                f"{getattr(rec, 'name', '')} {getattr(rec, 'display_name', '')} "
+                f"{getattr(rec, 'description', '') or ''} "
+                f"{' '.join(str(t) for t in (getattr(rec, 'tags', None) or []))} "
+                f"{(getattr(rec, 'raw_content', '') or '')[:1500]}"
+            ).lower().translate(_NON_ALNUM_TRANS)
+            for tok in set(text_blob.split()):
+                if len(tok) >= 2:
+                    idx_map[tok].add(i)
+        if len(cls._INDEX_CACHE) >= 8:
+            cls._INDEX_CACHE.clear()
+        cls._INDEX_CACHE[sig] = (idx_map, ws_indices)
+        return idx_map, ws_indices
 
     @classmethod
     def score_record(
@@ -258,45 +352,60 @@ class HybridSemanticRetriever:
             score += 35.0
 
         # 2. Token & Subword Stemming Matches
-        r_name_words = set(re.split(r'[^a-zA-Z0-9_\-]+', r_name)) | set(re.split(r'[^a-zA-Z0-9]+', r_name))
-        r_display_words = set(re.split(r'[^a-zA-Z0-9_\-]+', r_display)) | set(re.split(r'[^a-zA-Z0-9]+', r_display))
-        r_desc_words = set(re.split(r'[^a-zA-Z0-9_\-]+', r_desc)) | set(re.split(r'[^a-zA-Z0-9]+', r_desc))
-        r_raw_words = getattr(record, "_cached_raw_words", None)
-        if r_raw_words is None:
-            r_raw = (getattr(record, "raw_content", "") or "")[:1500].lower()
-            r_raw_words = frozenset(re.split(r'[^a-zA-Z0-9]+', r_raw)) if r_raw else frozenset()
-            try:
-                setattr(record, "_cached_raw_words", r_raw_words)
-            except Exception:
-                pass
-        r_tags = set(t.lower() for t in getattr(record, "tags", []))
+        r_dig = getattr(record, "raw_content_digest", "")
+        r_raw_full = getattr(record, "raw_content", "") or ""
+        sig_key = (r_dig, hash(r_desc), hash(r_raw_full), r_name)
+        if getattr(record, "_cached_words_sig", None) == sig_key:
+            r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
+        else:
+            r_name_words = frozenset(r_name.translate(_NON_ALNUM_TRANS).split())
+            if "-" in r_name or "_" in r_name:
+                r_name_words = r_name_words | frozenset(r_name.split())
+            r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split())
+            if "-" in r_display or "_" in r_display:
+                r_display_words = r_display_words | frozenset(r_display.split())
+            r_desc_words = frozenset(r_desc.translate(_NON_ALNUM_TRANS).split()) if r_desc else frozenset()
+            r_raw_words = None
+        r_tags_raw = getattr(record, "tags", None)
+        r_tags = {t.lower() for t in r_tags_raw} if r_tags_raw else ()
 
         all_matched_tokens = 0
         raw_bonus = 0.0
         for token in query_tokens:
             variants = stem_token(token)
             token_matched = False
+            is_gen_tok = token.lower() in _GENERIC_NAME_TOKS
 
-            # Name match (highest weight)
+            # Name match (highest weight for specific domain tokens; bounded for generic suffix tokens)
             if any(v in r_name_words for v in variants):
-                score += 30.0
+                score += 8.0 if is_gen_tok else 30.0
                 token_matched = True
             elif any(any(v in w for w in r_name_words if len(v) >= 4) for v in variants):
-                score += 18.0
+                score += 5.0 if is_gen_tok else 18.0
                 token_matched = True
 
             # Display name match
             if any(v in r_display_words for v in variants):
-                score += 20.0
+                score += 5.0 if is_gen_tok else 20.0
                 token_matched = True
 
             # Description match
             if any(v in r_desc_words for v in variants):
                 score += 12.0
                 token_matched = True
-            elif r_raw_words and any(v in r_raw_words for v in variants):
-                raw_bonus += 5.0
-                token_matched = True
+            elif r_raw_full:
+                if r_raw_words is None:
+                    r_raw = r_raw_full[:1500].lower()
+                    if any(v in r_raw for v in variants):
+                        r_raw_words = frozenset(r_raw.translate(_NON_ALNUM_TRANS).split())
+                        try:
+                            setattr(record, "_cached_words_tuple", (r_name_words, r_display_words, r_desc_words, r_raw_words))
+                            setattr(record, "_cached_words_sig", sig_key)
+                        except Exception:
+                            pass
+                if r_raw_words and any(v in r_raw_words for v in variants):
+                    raw_bonus += 5.0
+                    token_matched = True
 
             # Tag match
             if any(any(v == tag or v in tag for tag in r_tags) for v in variants):
@@ -329,40 +438,27 @@ class HybridSemanticRetriever:
             score += sim * 40.0
 
         # 5. Domain Negative & Positive Affinity Filters
-        clean_q_words = set(re.split(r'[^a-zA-Z0-9]+', clean_query))
+        is_web_query, is_3d_query = cls._get_query_flags(clean_query)
 
         # Negative affinity: Web / Frontend vs 3D / Blender
-        is_web_query = any(w in clean_q_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom"))
-        is_3d_record = any(w in r_name for w in ("blender", "mesh", "3d", "sculpt", "retopology", "lookdev", "rigging")) or "blender" in r_desc
-        if is_web_query and is_3d_record:
-            score *= 0.15
+        if is_web_query:
+            if any(w in r_name for w in ("blender", "mesh", "3d", "sculpt", "retopology", "lookdev", "rigging")) or "blender" in r_desc:
+                score *= 0.15
 
-        is_3d_query = any(w in clean_q_words for w in ("3d", "blender", "mesh", "model", "sculpt", "retopology", "pbr", "render", "godot", "unreal"))
-        is_web_record = any(w in r_name for w in ("frontend", "react", "vue", "nextjs", "css", "html", "tailwind"))
-        if is_3d_query and is_web_record:
-            score *= 0.15
+        if is_3d_query:
+            if any(w in r_name for w in ("frontend", "react", "vue", "nextjs", "css", "html", "tailwind")):
+                score *= 0.15
 
         # Generalized Unmatched-Anchor Penalty:
         # If a compound capability name (e.g. 'jira-integration', 'django-tdd', 'mailtrap-email-integration')
         # has domain-specific anchor tokens that are completely absent from the query and expanded synonyms,
         # while only a generic suffix ('integration', 'patterns', 'testing', etc.) matched, penalize heavily.
-        generic_suffixes = {
-            "integration", "patterns", "testing", "test", "tdd", "security", "verification",
-            "verify", "ops", "builder", "guide", "style", "mood", "worlds", "pipeline",
-            "workflow", "review", "audit", "setup", "clean", "sync", "check", "export",
-            "import", "sim", "artist", "service", "engine", "cli", "mcp", "api", "plugin",
-            "skill", "agent", "tool", "tools", "helper", "manager", "driven", "development",
-            "application", "app", "module", "system"
-        }
-        name_parts = [p for p in re.split(r'[-_:\s]+', r_name) if len(p) >= 2]
+        name_parts = [p for p in r_name.replace("-", " ").replace("_", " ").replace(":", " ").split() if len(p) >= 2]
         if len(name_parts) >= 2:
-            anchor_parts = [p for p in name_parts if p not in generic_suffixes and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
-            matched_generic = [p for p in name_parts if p in generic_suffixes]
+            anchor_parts = [p for p in name_parts if p not in _GENERIC_SUFFIXES and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
+            matched_generic = [p for p in name_parts if p in _GENERIC_SUFFIXES]
             if anchor_parts and matched_generic:
-                query_vocab = clean_q_words | set(t.lower() for t in query_tokens) | expanded_synonyms
-                # Expand query_vocab with stems of query_tokens
-                for qt in query_tokens:
-                    query_vocab |= stem_token(qt)
+                query_vocab = cls._get_query_vocab(clean_query, tuple(query_tokens), frozenset(expanded_synonyms))
                 has_generic_match = any(gp in query_vocab for gp in matched_generic)
                 has_tag_match = any(
                     any(qt in tag or tag in qt for tag in r_tags)
@@ -384,7 +480,7 @@ class HybridSemanticRetriever:
 
         # 6. Precedence Tier Boost
         tier = getattr(getattr(record, "provenance", None), "precedence_tier", "USER_GLOBAL")
-        if tier == "WORKSPACE":
+        if tier in ("WORKSPACE", "WORKSPACE_LOCAL"):
             score *= 1.25
         elif tier == "HOST":
             score *= 1.1
@@ -463,7 +559,26 @@ class HybridSemanticRetriever:
 
         scored_records: List[Tuple[float, Any]] = []
 
-        for record in inventory_records:
+        inv_index, ws_indices = cls._get_inverted_index(inventory_records)
+        if inv_index:
+            cand_indices: Set[int] = set(ws_indices)
+            lookup_terms: Set[str] = set()
+            for qt in query_tokens:
+                lookup_terms.add(qt.lower())
+                lookup_terms |= stem_token(qt)
+            for syn in expanded_synonyms:
+                for st in re.split(r"[^a-z0-9]+", syn.lower()):
+                    if len(st) >= 2:
+                        lookup_terms.add(st)
+            for term in lookup_terms:
+                hits = inv_index.get(term)
+                if hits:
+                    cand_indices |= hits
+            iter_records = (inventory_records[i] for i in sorted(cand_indices))
+        else:
+            iter_records = inventory_records
+
+        for record in iter_records:
             r_name = getattr(record, "name", "").lower()
             r_urn = getattr(record, "urn", "").lower()
 

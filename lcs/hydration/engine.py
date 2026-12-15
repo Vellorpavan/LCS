@@ -87,27 +87,34 @@ class HydrationEngine:
             lifecycle_state, provenance_json
         ) = row
 
-        # 1. Retrieve Authoritative Root Instruction Bytes
+        # 1. Retrieve Authoritative Root Instruction Bytes & Verify Live Disk Integrity
         raw_bytes = None
         source_location = "CAS"
+
+        disk_target = None
+        if resolved_path and not str(resolved_path).startswith("db://") and os.path.exists(resolved_path):
+            disk_target = resolved_path
+            if os.path.isdir(disk_target):
+                for _cand in ("SKILL.md", "WORKFLOW.md", "README.md"):
+                    _cp = os.path.join(disk_target, _cand)
+                    if os.path.isfile(_cp):
+                        disk_target = _cp
+                        break
+
+        if disk_target and os.path.isfile(disk_target):
+            disk_bytes, _ = SafeFileReader.read_exact_bytes(disk_target, MAX_INSTRUCTION_FILE_SIZE)
+            disk_digest = hashlib.sha256(disk_bytes).hexdigest()
+            if disk_digest != raw_digest:
+                raise HydrationError(
+                    f"Content digest mismatch for '{urn}': indexed {raw_digest}, live disk {disk_digest}. Refresh inventory before execution."
+                )
 
         # Try CAS first
         if self.cas_engine and self.cas_engine.blob_exists(raw_digest):
             raw_bytes = self.cas_engine.read_blob(raw_digest)
-        elif resolved_path and os.path.exists(resolved_path):
-            target_path = resolved_path
-            if os.path.isdir(target_path):
-                candidate = os.path.join(target_path, "SKILL.md")
-                if os.path.isfile(candidate):
-                    target_path = candidate
-            raw_bytes, _ = SafeFileReader.read_exact_bytes(target_path, MAX_INSTRUCTION_FILE_SIZE)
+        elif disk_target and os.path.isfile(disk_target):
+            raw_bytes = disk_bytes
             source_location = "DISK"
-            # Verify digest
-            computed_digest = hashlib.sha256(raw_bytes).hexdigest()
-            if computed_digest != raw_digest:
-                raise HydrationError(
-                    f"Content digest mismatch for '{urn}': expected {raw_digest}, got {computed_digest}"
-                )
         else:
             raise HydrationError(f"Authoritative instructions missing from both CAS and disk for '{urn}'")
 

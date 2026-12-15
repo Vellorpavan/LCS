@@ -52,6 +52,8 @@ class CapabilitySelection:
     expected_deliverables: List[str] = field(default_factory=list)
     verification_commands: List[str] = field(default_factory=list)
     relevance_score: float = 0.0
+    step_id: Optional[str] = None
+    role: Optional[str] = None
 
 
 @dataclass
@@ -164,15 +166,51 @@ class SemanticReasoner:
                 comma_parts.append(combined)
             if pending_prefix:
                 comma_parts.append(pending_prefix)
-            for part in comma_parts:
-                # 3. Split "Build X with Y" when Y is a distinct functional component
+            _action_verbs = {
+                "build", "create", "write", "design", "implement", "audit", "test", "verify",
+                "research", "compare", "analyze", "configure", "document", "author", "optimize",
+                "add", "run", "deploy", "scaffold", "setup", "install", "review", "check", "debug", "fix",
+                "assemble", "package", "refactor", "migrate",
+            }
+            _distinct_noun_components = {
+                "test", "tests", "pytest", "unittest", "readme", "documentation", "docs",
+                "security", "audit", "ui", "frontend", "backend", "migration", "migrations",
+                "ci", "benchmark", "citations",
+            }
+            merged_comma: List[str] = []
+            for cp in comma_parts:
+                cp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", cp.lower()) if w]
+                has_distinct_file = any(w.startswith(("test_", "spec_")) or w.endswith((".py", ".ts", ".js", ".md")) for w in cp_words)
+                is_non_test_modifier = ("test" in cp_words and any(w in cp_words for w in ("matrices", "matrix", "cases", "fixtures", "data")) and not (set(cp_words) & _action_verbs - {"test"}))
+                if merged_comma and len(cp_words) <= 2 and not has_distinct_file and (is_non_test_modifier or not (set(cp_words) & (_action_verbs | _distinct_noun_components))):
+                    merged_comma[-1] = f"{merged_comma[-1]} and {cp}"
+                elif len(cp_words) == 1 and not merged_comma:
+                    pending_prefix = cp
+                else:
+                    merged_comma.append(cp)
+            if pending_prefix and merged_comma:
+                merged_comma[0] = f"{pending_prefix} and {merged_comma[0]}"
+            elif pending_prefix:
+                merged_comma.append(pending_prefix)
+
+            for part in merged_comma:
+                # 3. Split "Build X with Y" only when Y is a distinct functional component
                 with_parts = [
                     wp.strip()
                     for wp in re.split(r"\b(?:with|plus|including)\b", part, flags=re.IGNORECASE)
                     if len(wp.strip()) > 2
                 ]
-                if len(with_parts) > 1 and all(len(_extract_keywords(wp)) >= 1 for wp in with_parts):
-                    clauses.extend(with_parts)
+                if len(with_parts) > 1:
+                    kept_parts: List[str] = [with_parts[0]]
+                    for wp in with_parts[1:]:
+                        wp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", wp.lower()) if w]
+                        if len(wp_words) <= 3 and not (set(wp_words) & (_action_verbs | _distinct_noun_components)):
+                            kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
+                        elif len(_extract_keywords(wp)) >= 1:
+                            kept_parts.append(wp)
+                        else:
+                            kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
+                    clauses.extend(kept_parts)
                 else:
                     clauses.append(part)
 
@@ -428,43 +466,114 @@ class SemanticReasoner:
         """Finds the best matching existing installed AGENT for a capability/requirement."""
         if not agent_records:
             return None
+        from .capability_profile import extract_capability_profile
+
+        skill_prof = extract_capability_profile(skill_record)
         query_parts = [getattr(skill_record, "name", ""), getattr(skill_record, "description", "")]
         if req:
             query_parts.append(req.text)
         query = " ".join(p for p in query_parts if p)
 
-        matches = HybridSemanticRetriever.search(agent_records, query, limit=5)
         q_kws = _extract_keywords(query)
         q_exp = set(q_kws)
         for k in q_kws:
             q_exp |= stem_token(k)
+            for syn in TECHNICAL_SYNONYMS.get(k, []):
+                q_exp.add(syn.lower())
         q_words = set(re.split(r"[^a-z0-9_+#.-]+", query.lower()))
-        for m in matches:
+        skill_words = set(_extract_keywords(f"{getattr(skill_record, 'name', '')} {getattr(skill_record, 'description', '')}"))
+
+        req_lower = (req.text if req else query).lower()
+        req_tokens = set(re.split(r"[^a-z0-9_+#.-]+", req_lower))
+        _author_verbs = {"build", "create", "write", "implement", "scaffold", "generate", "add", "develop", "fix", "modify", "update", "render", "model", "author"}
+        _review_verbs = {"review", "audit", "inspect", "analyze", "evaluate", "assess"}
+        needs_write = (bool(req_tokens & _author_verbs) or skill_prof.supports_implementation) and not (
+            bool(req_tokens & _review_verbs) and not bool(req_tokens & _author_verbs)
+        )
+
+        _role_suffixes = {
+            "specialist", "reviewer", "architect", "engineer", "developer", "builder",
+            "auditor", "analyzer", "optimizer", "guide", "assistant", "expert", "lead",
+            "consultant", "ops", "orchestrator", "coordinator", "runner", "debugger",
+            "tester", "researcher", "evaluator", "collector", "checker",
+        }
+        _generic_overlap_stop = cls._ELIGIBILITY_GENERIC_WORDS | {
+            "review", "reviewer", "evaluation", "evaluate", "evidence", "pipeline",
+            "audit", "check", "quality", "coverage", "analysis", "analyze", "best", "practices",
+        }
+
+        best_agent = None
+        best_agent_score = -1.0
+        for m in agent_records:
             m_name = m.name.lower()
             if "host agent" in m_name or "lcs skill agent" in m_name or "mcp server host" in m_name or m_name.startswith("lcs-"):
                 continue
             if active_host and "antigravity" in active_host and m.urn.startswith("urn:lcs:agent:opencode"):
                 continue
+
+            # Permission, tool-restriction & specialist responsibility gates
+            agent_prof = extract_capability_profile(m)
+            if (agent_prof.read_only or agent_prof.restricted_write) and needs_write:
+                continue
+            if agent_prof.responsibility == "error_resolution" and not (
+                req_tokens & {"fix", "debug", "error", "errors", "fail", "failing", "failed", "broken", "crash", "resolve", "troubleshoot"}
+            ):
+                continue
+            if agent_prof.responsibility == "spec_extraction" and not (
+                req_tokens & {"spec", "specs", "openspec", "brownfield"}
+            ):
+                continue
+            m_name_tokens = set(re.split(r"[^a-z0-9_+#]+", m_name))
+            if ("lookup" in m_name_tokens or "context7" in str(getattr(m, "raw_content", "") or "").lower()) and not (
+                req_tokens & {"docs", "documentation", "usage", "example", "examples", "guide", "reference", "how"}
+            ):
+                continue
+
+            # Contextual framework/domain check (with ambiguous-word corroboration)
+            req_toks_ctx = set(req_tokens)
+            for rt in list(req_toks_ctx):
+                req_toks_ctx |= stem_token(rt)
+            skill_ctx_lower = f"{getattr(skill_record, 'name', '')} {getattr(skill_record, 'description', '')} {str(getattr(skill_record, 'raw_content', '') or '')[:1200]}".lower()
+            name_contradictory = m_name_tokens & cls._CONTRADICTORY_DOMAIN_MARKERS
+            if name_contradictory:
+                if not (name_contradictory & req_toks_ctx):
+                    continue
+                if "rust" in name_contradictory and not any(a in f"{req_lower} {skill_ctx_lower}" for a in ("cargo", "rustc", "crate", "clippy", "cargo.toml")):
+                    continue
+
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())
             m_words = set(re.split(r"[^a-z0-9_+#.-]+", f"{m_name} {getattr(m, 'description', '')}".lower()))
             m_stemmed = set(m_words)
             for mw in m_words:
                 m_stemmed |= stem_token(mw)
-            if sc < 20.0 and len(q_exp & m_stemmed) < 2:
+            overlap_cnt = len((q_exp - _generic_overlap_stop) & (m_stemmed - _generic_overlap_stop))
+            skill_overlap = len((skill_words - _generic_overlap_stop) & (m_stemmed - _generic_overlap_stop))
+            if skill_overlap < 1:
                 continue
-            unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in q_words]
+            if sc < 20.0 and overlap_cnt < 2:
+                continue
+            if overlap_cnt == 0 and sc < 30.0:
+                continue
+            unmatched_markers = [dm for dm in (m_words & cls._CONTRADICTORY_DOMAIN_MARKERS) if dm not in req_toks_ctx]
             if unmatched_markers:
                 continue
-            return m
-        return None
+            combined_sc = sc + skill_overlap * 25.0 + overlap_cnt * 10.0
+            if combined_sc > best_agent_score:
+                best_agent_score = combined_sc
+                best_agent = m
+        return best_agent
 
     _ELIGIBILITY_GENERIC_WORDS: Set[str] = {
         "clear", "accurate", "technically", "good", "best", "clean", "modern", "new",
         "existing", "basic", "simple", "advanced", "complete", "full", "fast",
-        "professional", "professionally", "compelling", "visually", "designed",
+        "professional", "professionally", "compelling", "visually", "designed", "design",
         "exceptional", "build", "create", "make", "write", "transform", "implement",
         "develop", "generate", "update", "using", "with", "into", "from", "module",
         "project", "service", "system", "tool", "application", "app", "file",
+        "verify", "verification", "capability", "capabilities", "execute", "automate",
+        "bootstrapping", "bootstrap", "synthesis", "synthesize", "bypass", "configure",
+        "setup", "workflow", "workflows", "guide", "guides", "matrix", "matrices",
+        "deploy", "deployment", "provision", "provisioning", "orchestrate", "manage", "operate", "run",
     }
     _ELIGIBILITY_GENERIC_NAME_PARTS: Set[str] = {
         "skill", "skills", "agent", "agents", "helper", "manager", "resolver",
@@ -482,6 +591,11 @@ class SemanticReasoner:
         "vercel", "supabase", "netlify", "firebase", "scraper", "scraping", "crawler",
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
         "golang", "rust", "csharp", "dotnet", "ruby", "rails", "php", "laravel", "perl",
+        "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala", "django",
+        "marketing", "campaign", "copywriter", "copywriting",
+        "multiplatform", "kmp", "rea",
+        "rag", "ragas", "embedding", "embeddings", "chunking", "vector", "blockchain",
+        "gaussdb", "mysql", "mongodb", "clickhouse", "dynamodb", "cassandra",
     }
     _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
@@ -552,13 +666,41 @@ class SemanticReasoner:
         platform_mismatch = bool(cand_platform_markers) and not bool(cand_platform_markers & full_obj_words)
         # Language-prefix mismatch guard (e.g. 'go-test' when neither 'go' nor 'golang' is in objective)
         lang_prefix_mismatch = ("go" in name_parts and "go" not in full_obj_words and "golang" not in full_obj_words)
-        if platform_mismatch or lang_prefix_mismatch or (unmatched_domain_markers and not matched_anchors):
+        name_domain_mismatch = bool((set(name_parts) & cls._CONTRADICTORY_DOMAIN_MARKERS) - full_obj_words)
+        if platform_mismatch or lang_prefix_mismatch or name_domain_mismatch or (unmatched_domain_markers and not matched_anchors):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
                 purpose_alignment="contradictory_domain",
                 deliverable_role="none",
                 contradiction_reason=f"Contradictory domain markers {sorted(unmatched_domain_markers)[:3]} absent from objective",
+                relevance_score=0.0,
+            )
+
+        if (
+            ("pytest" in c_name or "unittest" in c_name or "tdd" in c_name or "test-audit" in c_name or "test-runner" in c_name)
+            and not any(w in full_obj_words for w in ("test", "tests", "testing", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="unrequested_testing",
+                deliverable_role="none",
+                contradiction_reason="Testing capability is not requested by the objective.",
+                relevance_score=0.0,
+            )
+
+        if (
+            ("documentation-lookup" in c_name or "docs-lookup" in c_name)
+            and any(w in full_obj_words for w in ("write", "author", "readme", "build", "create"))
+            and not any(w in full_obj_words for w in ("lookup", "search", "find"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="lookup_vs_authoring",
+                deliverable_role="none",
+                contradiction_reason="Documentation lookup skill excluded for README/authoring objective.",
                 relevance_score=0.0,
             )
 
@@ -575,15 +717,56 @@ class SemanticReasoner:
                 relevance_score=0.0,
             )
 
-        if "skill-router" in c_name or "skill_router" in c_name or "<rule[" in c_inst[:200]:
+        if (
+            (c_name in ("readme", "license", "changelog", "contributing", "rules") or c_desc.strip() == "rules")
+            and "rules" not in full_obj_words
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="repo_meta_file",
+                deliverable_role="none",
+                contradiction_reason="Repository meta/rules file is not an executable deliverable capability.",
+                relevance_score=0.0,
+            )
+
+        if (
+            "skill-router" in c_name
+            or "skill_router" in c_name
+            or "<rule[" in c_inst[:200]
+            or any(
+                meta_tok in c_name and meta_tok not in full_obj_words
+                for meta_tok in ("antigravity", "agy-", "token-card", "ponytail-", "ecc-guide", "gstack")
+            )
+        ):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
                 purpose_alignment="internal_router",
                 deliverable_role="none",
-                contradiction_reason="Internal routing rule is not a deliverable capability.",
+                contradiction_reason="Internal routing/meta-guide skill is not a deliverable capability.",
                 relevance_score=0.0,
             )
+
+        # Explicit identifier / nonexistent-entity grounding guard (skip target deliverable filenames like foo_bar.py)
+        req_no_files = re.sub(r"\b[a-z0-9_.-]+\.(?:py|ts|tsx|js|jsx|md|json|yaml|yml|toml|sql|sh|rs|go|html|css)\b", " ", (requirement_text or objective).lower())
+        explicit_ids = [
+            tok for tok in re.split(r"[^a-z0-9_]+", req_no_files)
+            if ("nonexistent" in tok)
+            or ("_" in tok and re.search(r"\d{2,}", tok) and len(tok) >= 6)
+            or re.search(r"[a-z]+\d{3,}|\d{3,}[a-z]+", tok)
+        ]
+        if explicit_ids:
+            cand_blob = f"{c_name} {purpose_text} {c_inst[:1500]}"
+            if not any(eid in cand_blob for eid in explicit_ids):
+                return EligibilityVerdict(
+                    eligible=False,
+                    matched_requirement=requirement_text,
+                    purpose_alignment="unmatched_explicit_identifier",
+                    deliverable_role="none",
+                    contradiction_reason=f"Explicit identifier(s) {explicit_ids[:2]} absent from candidate.",
+                    relevance_score=0.0,
+                )
 
         # Purpose token overlap (excluding generic adjectives/verbs)
         purpose_toks = {
@@ -601,8 +784,29 @@ class SemanticReasoner:
             )
         ]
 
+        # General distinctive-subject grounding guard:
+        # When a requirement specifies >= 4 distinctive subject/stack tokens (excluding generic verbs),
+        # reject candidates that match zero of those distinctive subject tokens (prevents verb-only false fulfillment).
+        if len(req_subject) >= 4:
+            distinctive_hits = [
+                rt for rt in req_subject
+                if rt in purpose_toks
+                or bool(stem_token(rt) & purpose_toks)
+                or any(rt in a or a in rt for a in anchors)
+            ]
+            if not distinctive_hits:
+                return EligibilityVerdict(
+                    eligible=False,
+                    matched_requirement=requirement_text,
+                    purpose_alignment="missing_distinctive_subject",
+                    deliverable_role="none",
+                    contradiction_reason=f"Candidate lacks any distinctive subject tokens from '{requirement_text}'",
+                    relevance_score=0.0,
+                )
+
         # Multi-anchor compound name guard: e.g. genre-open-world-sandbox ("world" alone != "hello world")
-        if len(anchors) >= 2 and len(matched_anchors) <= 1:
+        full_subj_covered = bool(req_subject) and len(set(purpose_hits)) >= len(set(req_subject))
+        if len(anchors) >= 2 and len(matched_anchors) <= 1 and not (full_subj_covered and not unmatched_domain_markers):
             unmatched_anchors = [a for a in anchors if a not in matched_anchors]
             if unmatched_domain_markers or (len(matched_anchors) == 0 and len(purpose_hits) < 2) or (
                 len(matched_anchors) == 1 and len(unmatched_anchors) >= 2 and len(purpose_hits) < 2
@@ -629,6 +833,8 @@ class SemanticReasoner:
             )
 
         score = len(matched_anchors) * 35.0 + len(set(purpose_hits)) * 20.0
+        if req_subject and len(set(purpose_hits)) >= len(set(req_subject)):
+            score += 25.0
         return EligibilityVerdict(
             eligible=True,
             matched_requirement=requirement_text,
@@ -761,7 +967,10 @@ class SemanticReasoner:
                     agent_rec = None
             if not agent_rec:
                 cov_reqs = [r for r in requirements if r.id in (item.get("covers_requirements") or [])]
-                agent_rec = cls._match_existing_agent(rec, cov_reqs[0] if cov_reqs else None, agent_records, active_host)
+                req_ctx = cov_reqs[0] if cov_reqs else (
+                    requirements[0] if requirements else RequirementItem(id="obj", text=objective, kind="general", keywords=_extract_keywords(objective))
+                )
+                agent_rec = cls._match_existing_agent(rec, req_ctx, agent_records, active_host)
 
             # Validate paired skills
             valid_paired: List[str] = []
@@ -800,6 +1009,8 @@ class SemanticReasoner:
                     justification=item.get("justification") or just_reason,
                     expected_deliverables=delivs,
                     verification_commands=cmds,
+                    step_id=item.get("step_id"),
+                    role=item.get("role"),
                 )
             )
 
@@ -896,7 +1107,7 @@ class SemanticReasoner:
             om for om in raw_obj_matches
             if not om.urn.endswith((":call-me", ":call_me"))
             and (not is_compatible_fn or is_compatible_fn(om.urn, active_host))
-        ][:12]
+        ][:25]
         obj_tokens = _extract_keywords(objective)
         obj_exp: Set[str] = set()
         for t in obj_tokens:
@@ -923,29 +1134,48 @@ class SemanticReasoner:
                 discovery_urn = d_cand.urn
                 break
 
-        # Build merged candidate pool: whole-objective top hits + selective per-requirement hits
+        ws_recs = [
+            r for r in all_records
+            if getattr(r, "resource_type", None) != ResourceType.AGENT
+            and not r.urn.endswith((":call-me", ":call_me"))
+            and getattr(getattr(r, "provenance", None), "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL")
+            and (not is_compatible_fn or is_compatible_fn(r.urn, active_host))
+        ]
+
+        # Build merged candidate pool: whole-objective top hits + workspace skills + selective per-requirement hits
         for req in requirements:
             req_lower = req.text.lower()
-            strong_from_obj = []
+            req_exp: Set[str] = set(req.keywords)
+            for t in req.keywords:
+                req_exp |= stem_token(t)
+                for syn in TECHNICAL_SYNONYMS.get(t, []):
+                    req_exp.add(syn.lower())
+
+            strong_for_req = []
             for om in obj_matches:
                 if getattr(om, "resource_type", None) == ResourceType.AGENT or om.urn.endswith((":call-me", ":call_me")):
                     continue
-                req_sc = HybridSemanticRetriever.score_record(om, req_lower, req.keywords, set(req.keywords), set())
-                if req_sc >= 35.0 or (obj_scores.get(om.urn, 0.0) >= 60.0 and req_sc >= 15.0):
-                    strong_from_obj.append(om)
+                req_sc = HybridSemanticRetriever.score_record(om, req_lower, req.keywords, req_exp, set())
+                if req_sc >= 35.0:
+                    strong_for_req.append(om)
 
             req_wants_testing = any(w in req_lower for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
-            # Only scan inventory for this requirement if obj_matches didn't yield >= 2 strong hits
-            if len(strong_from_obj) >= 2 or not hasattr(inventory, "search"):
-                merged = list(obj_matches)
-            else:
-                req_matches = [
-                    rm for rm in inventory.search(req.text, limit=18)
-                    if not is_compatible_fn or is_compatible_fn(rm.urn, active_host)
-                ][:6]
+            # Always search inventory for this requirement if obj_matches lacks a strong hit for THIS requirement
+            if len(strong_for_req) >= 2 or not hasattr(inventory, "search"):
                 merged = list(obj_matches)
                 seen_m = {m.urn for m in merged}
-                for rm in req_matches:
+                for wr in ws_recs:
+                    if wr.urn not in seen_m:
+                        merged.append(wr)
+                        seen_m.add(wr.urn)
+            else:
+                req_matches = [
+                    rm for rm in inventory.search(req.text, limit=25)
+                    if not is_compatible_fn or is_compatible_fn(rm.urn, active_host)
+                ][:20]
+                merged = list(obj_matches)
+                seen_m = {m.urn for m in merged}
+                for rm in req_matches + ws_recs:
                     if rm.urn not in seen_m:
                         merged.append(rm)
                         seen_m.add(rm.urn)
@@ -975,9 +1205,9 @@ class SemanticReasoner:
                 if obj_score is None:
                     obj_score = HybridSemanticRetriever.score_record(m, objective.lower(), obj_tokens, obj_exp, set())
                     obj_scores[m.urn] = obj_score
-                req_score = HybridSemanticRetriever.score_record(m, req_lower, req.keywords, set(req.keywords), set())
-                best_score = max(obj_score, req_score)
-                if best_score < HybridSemanticRetriever.MIN_ABSTAIN_THRESHOLD:
+                req_score = HybridSemanticRetriever.score_record(m, req_lower, req.keywords, req_exp, set())
+                best_score = req_score + (0.15 * obj_score if req_score > 0 else 0.0)
+                if max(obj_score, req_score) < HybridSemanticRetriever.MIN_ABSTAIN_THRESHOLD:
                     rejected.append({"urn": m.urn, "reason": f"Score {best_score:.1f} below threshold"})
                     continue
 
@@ -997,12 +1227,24 @@ class SemanticReasoner:
                 if not elig.eligible:
                     rejected.append({"urn": m.urn, "reason": elig.contradiction_reason or "Failed semantic eligibility"})
                     continue
-                scored_candidates.append((best_score, m))
+                scored_candidates.append((0.5 * best_score + elig.relevance_score, m))
 
-            # If lexical top-k missed a compatible skill whose structured purpose strongly aligns (>= 40.0), recover it
-            if not scored_candidates:
-                for m in all_records:
-                    if getattr(m, "resource_type", None) == ResourceType.AGENT or m.urn.endswith((":call-me", ":call_me")):
+            # If lexical top-k missed a compatible skill whose structured purpose aligns (>= 40.0), recover it
+            has_strong_req_cand = any(sc >= 50.0 for sc, _ in scored_candidates)
+            if not has_strong_req_cand:
+                seen_sc = {m.urn for _, m in scored_candidates}
+                ws_recs = [
+                    r for r in all_records
+                    if getattr(getattr(r, "provenance", None), "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL")
+                ]
+                if len(all_records) <= 300:
+                    fallback_pool = all_records
+                else:
+                    ret_pool = HybridSemanticRetriever.search(all_records, req.text, limit=30)
+                    ret_urns = {r.urn for r in ret_pool}
+                    fallback_pool = list(ret_pool) + [r for r in ws_recs if r.urn not in ret_urns]
+                for m in fallback_pool:
+                    if m.urn in seen_sc or getattr(m, "resource_type", None) == ResourceType.AGENT or m.urn.endswith((":call-me", ":call_me")):
                         continue
                     if is_compatible_fn and not is_compatible_fn(m.urn, active_host):
                         continue
@@ -1013,41 +1255,70 @@ class SemanticReasoner:
                         requirement_text=req.text,
                         objective=objective,
                     )
-                    if elig.eligible and elig.relevance_score >= 55.0:
+                    if elig.eligible and elig.relevance_score >= 40.0:
                         scored_candidates.append((elig.relevance_score, m))
 
             # Rank by best_score descending so stronger retrieval results are never pushed out by clause order
             scored_candidates.sort(key=lambda x: x[0], reverse=True)
             top_req_score = scored_candidates[0][0] if scored_candidates else 0.0
             covered_domains_for_req: Set[str] = set()
+            covered_anchors_for_req: Set[str] = set()
+            covered_req_tokens: Set[str] = set()
+            req_subj_tokens = [
+                t for t in _extract_keywords(req.text)
+                if t not in cls._ELIGIBILITY_GENERIC_WORDS
+            ]
             from .capability_profile import extract_capability_profile
 
             for best_score, m in scored_candidates:
                 m_prof = extract_capability_profile(m)
                 m_dom = m_prof.domains[0] if m_prof.domains else "general"
+                m_anchors = {
+                    ap for ap in re.split(r"[-_:\s]+", m.name.lower())
+                    if len(ap) >= 3 and ap not in cls._ELIGIBILITY_GENERIC_NAME_PARTS
+                }
+                m_vocab = set(_extract_keywords(f"{m.name} {getattr(m, 'description', '') or ''}"))
+                for mv in list(m_vocab):
+                    m_vocab |= stem_token(mv)
+
                 if any(s.name.lower() == m.name.lower() for s in selected_by_urn.values()):
                     existing_sel = next(s for s in selected_by_urn.values() if s.name.lower() == m.name.lower())
                     if req.id not in existing_sel.covers_requirements:
                         existing_sel.covers_requirements.append(req.id)
                     existing_sel.relevance_score = max(existing_sel.relevance_score, best_score)
                     covered_domains_for_req.add(m_dom)
+                    covered_anchors_for_req |= m_anchors
+                    covered_req_tokens |= {rt for rt in req_subj_tokens if rt in m_vocab or bool(stem_token(rt) & m_vocab)}
                     req_covered = True
                     continue
 
-                # Allow one top capability per distinct primary domain; avoid piling duplicate same-domain skills
-                if req_covered and m_dom in covered_domains_for_req and best_score < top_req_score * 0.85:
-                    continue
+                # Marginal contribution filter: once req is covered, allow complementary skills that cover
+                # uncovered requirement/intent tokens while pruning interchangeable same-domain/same-topic duplicates.
+                if req_covered:
+                    uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
+                    newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
+                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations"}
+                    covers_new_intent = bool(set(newly_covered) & _intent_toks) and (m_dom not in covered_domains_for_req)
+                    if m_dom in covered_domains_for_req:
+                        continue
+                    if (m_anchors & covered_anchors_for_req) and not covers_new_intent:
+                        continue
+                    if not covers_new_intent and (len(newly_covered) < 2 or best_score < top_req_score * 0.55):
+                        continue
 
                 covered_domains_for_req.add(m_dom)
+                covered_anchors_for_req |= m_anchors
+                covered_req_tokens |= {rt for rt in req_subj_tokens if rt in m_vocab or bool(stem_token(rt) & m_vocab)}
                 req_covered = True
                 if m.urn in selected_by_urn:
                     if req.id not in selected_by_urn[m.urn].covers_requirements:
                         selected_by_urn[m.urn].covers_requirements.append(req.id)
                     selected_by_urn[m.urn].relevance_score = max(selected_by_urn[m.urn].relevance_score, best_score)
                 else:
-                    if req.id not in agent_cache:
-                        agent_cache[req.id] = cls._match_existing_agent(m, req, agent_records, active_host)
-                    agent_rec = agent_cache[req.id]
+                    cache_key = (req.id, m.urn)
+                    if cache_key not in agent_cache:
+                        agent_cache[cache_key] = cls._match_existing_agent(m, req, agent_records, active_host)
+                    agent_rec = agent_cache[cache_key]
                     delivs, cmds = cls._derive_deliverables_and_commands(m.name, m.description or "", [req])
                     selected_by_urn[m.urn] = CapabilitySelection(
                         urn=m.urn,
@@ -1100,7 +1371,18 @@ class SemanticReasoner:
             if not elig.eligible:
                 continue
             if om.urn not in selected_by_urn and not any(s.name.lower() == om.name.lower() for s in selected_by_urn.values()):
-                req0 = requirements[0] if requirements else None
+                om_anchors = {
+                    ap for ap in re.split(r"[-_:\s]+", om.name.lower())
+                    if len(ap) >= 3 and ap not in cls._ELIGIBILITY_GENERIC_NAME_PARTS
+                }
+                existing_anchors = {
+                    ap for s in selected_by_urn.values()
+                    for ap in re.split(r"[-_:\s]+", s.name.lower())
+                    if len(ap) >= 3 and ap not in cls._ELIGIBILITY_GENERIC_NAME_PARTS
+                }
+                if om_anchors & existing_anchors:
+                    continue
+                req0 = requirements[0] if requirements else RequirementItem(id="obj", text=objective, kind="general", keywords=_extract_keywords(objective))
                 agent_rec = agent_cache.get(req0.id) if req0 and req0.id in agent_cache else cls._match_existing_agent(om, req0, agent_records, active_host)
                 delivs, cmds = cls._derive_deliverables_and_commands(om.name, om.description or "", [req0] if req0 else [])
                 selected_by_urn[om.urn] = CapabilitySelection(
@@ -1149,7 +1431,7 @@ class SemanticReasoner:
             )
 
             starter_targets = []
-            if needs_impl_gap and any(w in obj_l for w in ("cli", "command-line", "python", "app", "application", "service", "api", "manager", "tracker", "script", "storage")):
+            if needs_impl_gap and re.search(r"\b(?:cli|command-line|python|app|application|service|api|manager|tracker|script|storage)\b", obj_l):
                 starter_targets.extend(["python-scaffold", "python-patterns", "app-assembly"])
             if needs_test_gap:
                 starter_targets.extend(["test-runner", "python-testing"])
@@ -1172,6 +1454,15 @@ class SemanticReasoner:
                 if not cov_reqs:
                     continue
                 req0 = cov_reqs[0]
+                elig = cls.assess_semantic_eligibility(
+                    name=rec.name,
+                    description=getattr(rec, "description", "") or "",
+                    instructions=getattr(rec, "raw_content", "") or "",
+                    requirement_text=req0.text,
+                    objective=objective,
+                )
+                if not elig.eligible:
+                    continue
                 agent_rec = cls._match_existing_agent(rec, req0, agent_records, active_host)
                 delivs, cmds = cls._derive_deliverables_and_commands(rec.name, rec.description or "", cov_reqs)
                 selected_by_urn[rec.urn] = CapabilitySelection(
