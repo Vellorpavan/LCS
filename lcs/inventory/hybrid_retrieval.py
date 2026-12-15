@@ -12,6 +12,7 @@ Local-first hybrid retrieval combining:
 Zero external paid API keys or heavy GPU runtimes required.
 """
 
+from collections import defaultdict
 import functools
 import re
 import math
@@ -259,6 +260,14 @@ class HybridSemanticRetriever:
     MIN_ABSTAIN_THRESHOLD = 28.0
     _INDEX_CACHE: Dict[Tuple[int, int], Tuple[Dict[str, Set[int]], Set[int]]] = {}
 
+    @staticmethod
+    @functools.lru_cache(maxsize=256)
+    def _get_query_vocab(clean_query: str, query_tokens: Tuple[str, ...], expanded_synonyms: frozenset[str]) -> frozenset[str]:
+        qv = set(clean_query.translate(_NON_ALNUM_TRANS).split()) | {t.lower() for t in query_tokens} | set(expanded_synonyms)
+        for qt in query_tokens:
+            qv |= stem_token(qt)
+        return frozenset(qv)
+
     @classmethod
     def _compute_records_signature(cls, inventory_records: List[Any]) -> Tuple[int, int]:
         """Collision-resistant signature over order, object identity, URN, and content digest."""
@@ -289,7 +298,7 @@ class HybridSemanticRetriever:
         cached = cls._INDEX_CACHE.get(sig)
         if cached is not None:
             return cached
-        idx_map: Dict[str, Set[int]] = {}
+        idx_map: Dict[str, Set[int]] = defaultdict(set)
         ws_indices: Set[int] = set()
         for i, rec in enumerate(inventory_records):
             if getattr(getattr(rec, "provenance", None), "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL"):
@@ -302,11 +311,7 @@ class HybridSemanticRetriever:
             ).lower().translate(_NON_ALNUM_TRANS)
             for tok in set(text_blob.split()):
                 if len(tok) >= 2:
-                    s = idx_map.get(tok)
-                    if s is None:
-                        idx_map[tok] = {i}
-                    else:
-                        s.add(i)
+                    idx_map[tok].add(i)
         if len(cls._INDEX_CACHE) >= 8:
             cls._INDEX_CACHE.clear()
         cls._INDEX_CACHE[sig] = (idx_map, ws_indices)
@@ -343,8 +348,12 @@ class HybridSemanticRetriever:
         if getattr(record, "_cached_words_sig", None) == sig_key:
             r_name_words, r_display_words, r_desc_words, r_raw_words = getattr(record, "_cached_words_tuple")
         else:
-            r_name_words = frozenset(r_name.translate(_NON_ALNUM_TRANS).split()) | frozenset(r_name.split())
-            r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split()) | frozenset(r_display.split())
+            r_name_words = frozenset(r_name.translate(_NON_ALNUM_TRANS).split())
+            if "-" in r_name or "_" in r_name:
+                r_name_words = r_name_words | frozenset(r_name.split())
+            r_display_words = frozenset(r_display.translate(_NON_ALNUM_TRANS).split())
+            if "-" in r_display or "_" in r_display:
+                r_display_words = r_display_words | frozenset(r_display.split())
             r_desc_words = frozenset(r_desc.translate(_NON_ALNUM_TRANS).split()) if r_desc else frozenset()
             r_raw_words = None
         r_tags_raw = getattr(record, "tags", None)
@@ -439,10 +448,7 @@ class HybridSemanticRetriever:
             anchor_parts = [p for p in name_parts if p not in _GENERIC_SUFFIXES and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
             matched_generic = [p for p in name_parts if p in _GENERIC_SUFFIXES]
             if anchor_parts and matched_generic:
-                query_vocab = clean_q_words | set(t.lower() for t in query_tokens) | expanded_synonyms
-                # Expand query_vocab with stems of query_tokens
-                for qt in query_tokens:
-                    query_vocab |= stem_token(qt)
+                query_vocab = cls._get_query_vocab(clean_query, tuple(query_tokens), frozenset(expanded_synonyms))
                 has_generic_match = any(gp in query_vocab for gp in matched_generic)
                 has_tag_match = any(
                     any(qt in tag or tag in qt for tag in r_tags)
