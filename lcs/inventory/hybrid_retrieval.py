@@ -228,7 +228,9 @@ def ngram_jaccard(s1: Set[str], s2: Set[str]) -> float:
     if not s1 or not s2:
         return 0.0
     intersection = len(s1 & s2)
-    union = len(s1 | s2)
+    if not intersection:
+        return 0.0
+    union = len(s1) + len(s2) - intersection
     return intersection / union if union > 0 else 0.0
 
 
@@ -259,6 +261,14 @@ class HybridSemanticRetriever:
 
     MIN_ABSTAIN_THRESHOLD = 28.0
     _INDEX_CACHE: Dict[Tuple[int, int], Tuple[Dict[str, Set[int]], Set[int]]] = {}
+
+    @staticmethod
+    @functools.lru_cache(maxsize=256)
+    def _get_query_flags(clean_query: str) -> Tuple[bool, bool]:
+        cq_words = set(clean_query.translate(_NON_ALNUM_TRANS).split())
+        is_web = any(w in cq_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom"))
+        is_3d = any(w in cq_words for w in ("3d", "blender", "mesh", "model", "sculpt", "retopology", "pbr", "render", "godot", "unreal"))
+        return is_web, is_3d
 
     @staticmethod
     @functools.lru_cache(maxsize=256)
@@ -428,14 +438,14 @@ class HybridSemanticRetriever:
             score += sim * 40.0
 
         # 5. Domain Negative & Positive Affinity Filters
-        clean_q_words = set(clean_query.translate(_NON_ALNUM_TRANS).split())
+        is_web_query, is_3d_query = cls._get_query_flags(clean_query)
 
         # Negative affinity: Web / Frontend vs 3D / Blender
-        if any(w in clean_q_words for w in ("web", "frontend", "browser", "react", "vue", "html", "css", "ui", "ux", "dom")):
+        if is_web_query:
             if any(w in r_name for w in ("blender", "mesh", "3d", "sculpt", "retopology", "lookdev", "rigging")) or "blender" in r_desc:
                 score *= 0.15
 
-        if any(w in clean_q_words for w in ("3d", "blender", "mesh", "model", "sculpt", "retopology", "pbr", "render", "godot", "unreal")):
+        if is_3d_query:
             if any(w in r_name for w in ("frontend", "react", "vue", "nextjs", "css", "html", "tailwind")):
                 score *= 0.15
 
