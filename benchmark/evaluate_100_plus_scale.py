@@ -145,7 +145,8 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
             if sel_names & {"rust-cargo-helper", "blockchain-solidity-audit", "rag-eval-auditor"}:
                 false_fulfill += 1
             # Corrected evidence-based negative-case scoring (no hardcoded skill names)
-            if res.coverage_complete or not res.gaps:
+            plan_res = ctx.call_me.plan_call_me(c["objective"], workspace_root=ctx.config.workspace_root)
+            if res.coverage_complete or not res.gaps or plan_res.get("status") != "PLAN_BLOCKED":
                 planning_false_readiness += 1
                 if sel_names:
                     post_exec_false_fulfillment += 1
@@ -153,6 +154,7 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
                     "id": c["id"],
                     "category": c["category"],
                     "type": "planning_false_readiness",
+                    "plan_status": plan_res.get("status"),
                     "selected": sorted(sel_names),
                     "gaps": len(res.gaps),
                 })

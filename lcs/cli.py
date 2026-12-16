@@ -1151,11 +1151,13 @@ def cmd_call_me_sync(ctx: LCSContext, args: argparse.Namespace) -> int:
 
     if getattr(args, "context_for", None):
         inv_id = getattr(args, "invocation_id", None)
+        caller_role = getattr(args, "caller_role", None) or "specialist"
         ctx_items = mgr.get_relevant_context(
             args.context_for,
             invocation_id=inv_id,
             record_delivery=True,
             run_id=active_run_id,
+            caller_role=caller_role,
         )
         out = {"status": "OK", "role": args.context_for, "contract_version": mgr.version, "relevant_context": ctx_items}
         print(json.dumps(out, indent=2) if getattr(args, "raw_json", False) else f"Relevant context for {args.context_for}: {len(ctx_items)} items (v{mgr.version})")
@@ -1164,8 +1166,9 @@ def cmd_call_me_sync(ctx: LCSContext, args: argparse.Namespace) -> int:
     if getattr(args, "acknowledge", False):
         role = getattr(args, "role", None) or "specialist"
         inv_id = getattr(args, "invocation_id", None) or ""
+        caller_role = getattr(args, "caller_role", None) or "specialist"
         try:
-            ack_res = mgr.acknowledge_context(role=role, invocation_id=inv_id, run_id=active_run_id)
+            ack_res = mgr.acknowledge_context(role=role, invocation_id=inv_id, run_id=active_run_id, caller_role=caller_role)
         except ValueError as exc:
             err = {"status": "SYNC_REJECTED", "error": str(exc)}
             print(json.dumps(err, indent=2) if getattr(args, "raw_json", False) else f"Error: {exc}")
@@ -1921,6 +1924,7 @@ def build_parser(prog: str = "lcs") -> argparse.ArgumentParser:
     sub_sync.add_argument("--targets", nargs="*", help="Target specialist roles")
     sub_sync.add_argument("--context-for", help="Retrieve only relevant collective context for this role")
     sub_sync.add_argument("--acknowledge", action="store_true", help="Acknowledge delivered collective context for --role and --invocation-id")
+    sub_sync.add_argument("--caller-role", choices=["specialist", "coordinator", "orchestrator", "host"], default="specialist", help="Provenance actor recording context delivery/acknowledgment")
     sub_sync.add_argument("--replan-reason", help="Bounded replan justification")
     sub_sync.add_argument("--add-capability-urn", help="Capability URN to add during bounded replan")
     sub_sync.add_argument("--reassign", nargs="*", help="Reassign step_id=role pairs")

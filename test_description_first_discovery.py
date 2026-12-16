@@ -367,6 +367,9 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             self.assertFalse(res.coverage_complete)
             self.assertTrue(len(res.gaps) >= 1)
             self.assertTrue(any("terraform" in g.reason.lower() for g in res.gaps))
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me("Configure Terraform Kubernetes multi-region cluster ingress", workspace_root=ws)
+            self.assertEqual(plan.get("status"), "PLAN_BLOCKED", plan)
 
 
 if __name__ == "__main__":
