@@ -66,7 +66,7 @@ def test_02_detect_content_modification(temp_workspace):
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
     watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.3)
     watcher.drain_events()
 
     # Modify file
@@ -96,7 +96,7 @@ def test_03_detect_file_deletion(temp_workspace):
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
     watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.3)
     watcher.drain_events()
 
     # Delete file
@@ -121,7 +121,7 @@ def test_04_detect_file_rename(temp_workspace):
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
     watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.3)
     watcher.drain_events()
 
     # Rename
@@ -155,7 +155,7 @@ def test_05_detect_atomic_file_replacement(temp_workspace):
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
     watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.3)
     watcher.drain_events()
 
     # Atomic replacement: create temp file and atomically replace target
@@ -191,7 +191,7 @@ def test_06_detect_directory_move(temp_workspace):
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
     watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.3)
     watcher.drain_events()
 
     # Move directory
