@@ -46,9 +46,6 @@ from lcs.governance import (
 )
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROD_WHEEL = os.path.join(CURRENT_DIR, "dist", "lcs_core-3.1.0-py3-none-any.whl")
-RC1_WHEEL = os.path.join(CURRENT_DIR, "dist", "lcs_core-3.1.0rc1-py3-none-any.whl")
-WHEEL_PATH = PROD_WHEEL if os.path.exists(PROD_WHEEL) else RC1_WHEEL
 
 
 @pytest.fixture
@@ -94,21 +91,36 @@ class TestCleanEnvironmentInstallationAndImports:
         Creates an isolated temporary virtual environment and installs the built wheel.
         Confirms dependency resolution, package import, and correct version.
         """
-        # If pre-built wheel is not present in clean checkout, skip
-        actual_wheel = None
-        if os.path.exists(WHEEL_PATH):
-            actual_wheel = WHEEL_PATH
-        else:
-            dist_dir = os.path.join(CURRENT_DIR, "dist")
-            if os.path.isdir(dist_dir):
-                wheels = [os.path.join(dist_dir, f) for f in os.listdir(dist_dir) if f.endswith(".whl")]
-                if wheels:
-                    actual_wheel = wheels[0]
-
-        if not actual_wheel:
-            pytest.skip(f"Pre-built wheel package not present in checkout (expected at {WHEEL_PATH})")
+        import lcs as _host_lcs
+        expected_ver = _host_lcs.__version__
 
         with tempfile.TemporaryDirectory() as td:
+            actual_wheel = None
+            dist_dir = os.path.join(CURRENT_DIR, "dist")
+            if os.path.isdir(dist_dir):
+                matching = [
+                    os.path.join(dist_dir, f)
+                    for f in sorted(os.listdir(dist_dir))
+                    if f.startswith(f"lcs_core-{expected_ver}-") and f.endswith(".whl")
+                ]
+                if matching:
+                    actual_wheel = matching[0]
+
+            if not actual_wheel:
+                wheel_out_dir = os.path.join(td, "built_wheel")
+                os.makedirs(wheel_out_dir, exist_ok=True)
+                clean_build_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+                build_res = subprocess.run(
+                    [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "-w", wheel_out_dir, CURRENT_DIR],
+                    capture_output=True,
+                    text=True,
+                    env=clean_build_env,
+                )
+                assert build_res.returncode == 0, f"Wheel build failed:\n{build_res.stdout}\n{build_res.stderr}"
+                built_wheels = [os.path.join(wheel_out_dir, f) for f in os.listdir(wheel_out_dir) if f.endswith(".whl")]
+                assert built_wheels, "No wheel produced during clean-environment test"
+                actual_wheel = built_wheels[0]
+
             venv_dir = os.path.join(td, "clean_venv")
             subprocess.run([sys.executable, "-m", "venv", venv_dir], check=True)
 
@@ -126,12 +138,14 @@ class TestCleanEnvironmentInstallationAndImports:
             assert res.returncode == 0, f"pip install failed:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}"
 
             # Verify package import and __version__
-            import lcs as _host_lcs
-            expected_ver = _host_lcs.__version__
             check_script = "import lcs; print('VERSION:' + lcs.__version__)"
             res = subprocess.run([venv_python, "-c", check_script], capture_output=True, text=True, cwd=td)
             assert res.returncode == 0, f"Import failed in clean venv: {res.stderr}"
             assert f"VERSION:{expected_ver}" in res.stdout
+
+            # Verify clean uninstall
+            uninst = subprocess.run([venv_pip, "uninstall", "-y", "lcs-core"], capture_output=True, text=True, env=clean_pip_env)
+            assert uninst.returncode == 0, f"pip uninstall failed: {uninst.stderr}"
 
     def test_clean_initialization_without_existing_db_or_cache(self):
         """
