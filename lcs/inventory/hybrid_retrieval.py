@@ -479,9 +479,15 @@ class HybridSemanticRetriever:
         # Generalized Unmatched-Anchor Penalty:
         # Penalize compound names with unmatched domain anchors unless the description
         # (or full instructions when description is sparse) covers a majority of the query.
-        name_parts = [p for p in r_name.replace("-", " ").replace("_", " ").replace(":", " ").split() if len(p) >= 2]
-        req_majority = max(2, (len(query_tokens) + 1) // 2) if query_tokens else 2
-        strong_desc_hit = (desc_matched_tokens + syn_desc_hits) >= req_majority or (sparse_desc and raw_matched_tokens >= req_majority)
+        if ("-" in r_name or "_" in r_name or ":" in r_name or " " in r_name):
+            name_parts = [p for p in r_name.translate(_NON_ALNUM_TRANS).split() if len(p) >= 2]
+        else:
+            name_parts = ()
+        if len(name_parts) >= 2:
+            req_majority = max(2, (len(query_tokens) + 1) // 2) if query_tokens else 2
+            strong_desc_hit = (desc_matched_tokens + syn_desc_hits) >= req_majority or (sparse_desc and raw_matched_tokens >= req_majority)
+        else:
+            strong_desc_hit = True
         if len(name_parts) >= 2 and not strong_desc_hit:
             anchor_parts = [p for p in name_parts if p not in _GENERIC_SUFFIXES and (len(p) >= 3 or p in {"go", "js", "ts", "c", "r", "ui", "ux", "db"})]
             matched_generic = [p for p in name_parts if p in _GENERIC_SUFFIXES]
