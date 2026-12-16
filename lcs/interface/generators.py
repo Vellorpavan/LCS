@@ -239,13 +239,13 @@ When the user invokes `/call-me <objective>`:
         if os.path.isfile(lcs_bin) and os.access(lcs_bin, os.X_OK):
             rendered = template.replace(
                 "command -v lcs >/dev/null 2>&1 && lcs ",
-                f'LCS_CMD="$(for _cand in "{lcs_bin}" "$(command -v lcs 2>/dev/null)"; do [ -n "$_cand" ] && [ -x "$_cand" ] && "$_cand" call-me-plan --help >/dev/null 2>&1 && printf %s "$_cand" && break; done)" && [ -n "$LCS_CMD" ] && "$LCS_CMD" ',
+                f'LCS_CMD="$(for _cand in "{lcs_bin}" "$(command -v lcs 2>/dev/null)"; do [ -n "$_cand" ] && [ -x "$_cand" ] && "$_cand" call-me-plan --help >/dev/null 2>&1 && "$_cand" call-me-verify --help >/dev/null 2>&1 && printf %s "$_cand" && break; done)" && [ -n "$LCS_CMD" ] && "$LCS_CMD" ',
             )
             rendered = rendered.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
             return rendered
         rendered = template.replace(
             "command -v lcs >/dev/null 2>&1 && lcs ",
-            'LCS_CMD="$(command -v lcs 2>/dev/null)" && [ -n "$LCS_CMD" ] && "$LCS_CMD" call-me-plan --help >/dev/null 2>&1 && "$LCS_CMD" ',
+            'LCS_CMD="$(command -v lcs 2>/dev/null)" && [ -n "$LCS_CMD" ] && "$LCS_CMD" call-me-plan --help >/dev/null 2>&1 && "$LCS_CMD" call-me-verify --help >/dev/null 2>&1 && "$LCS_CMD" ',
         )
         return rendered.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
 

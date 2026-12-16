@@ -362,7 +362,7 @@ def resolve_upstream_commit(
     return repo_url, ""
 
 
-def _default_fetch_skill_md(candidate: ExternalSkillCandidate) -> Tuple[str, str]:
+def _default_fetch_skill_md(candidate: ExternalSkillCandidate, timeout: float = 5.0) -> Tuple[str, str]:
     """Fetches upstream SKILL.md from immutable commit URL when pinned, else GitHub raw URLs."""
     ref = candidate.resolved_commit if _COMMIT_SHA_RE.match(candidate.resolved_commit or "") else None
     refs = [ref] if ref else ["main", "master"]
@@ -370,10 +370,11 @@ def _default_fetch_skill_md(candidate: ExternalSkillCandidate) -> Tuple[str, str
     for r in refs:
         urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/skills/{candidate.skill}/SKILL.md")
         urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/{candidate.skill}/SKILL.md")
+    req_timeout = max(1.0, min(5.0, float(timeout)))
     for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "CallMe-LCS/3.2"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 if resp.status == 200:
                     return resp.read().decode("utf-8", errors="replace"), url
         except Exception:
@@ -387,6 +388,7 @@ def evaluate_candidate(
     existing_inventory: Optional[Any] = None,
     trusted_owners: Optional[Set[str]] = None,
     fetch_skill_md_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
+    fetch_timeout: float = 5.0,
 ) -> ExternalSkillCandidate:
     """
     Evaluates an external skill candidate on semantic relevance, SKILL.md content,
@@ -402,7 +404,7 @@ def evaluate_candidate(
             candidate.is_duplicate = True
             candidate.rejection_reason = f"Skill '{candidate.skill}' already installed in inventory"
 
-    fetcher = fetch_skill_md_fn or _default_fetch_skill_md
+    fetcher = fetch_skill_md_fn or (lambda c: _default_fetch_skill_md(c, timeout=fetch_timeout))
     content, md_url = fetcher(candidate)
     candidate.skill_md_content = content
     candidate.skill_md_url = md_url
@@ -997,12 +999,18 @@ class FindSkillsAcquisitionCoordinator:
                 raw_cands = parse_skills_find_output(proc.stdout)
                 evaluated: List[ExternalSkillCandidate] = []
                 for c in raw_cands[:5]:
+                    rem_eval = self.discovery_budget_seconds - (time.perf_counter() - t_start)
+                    if rem_eval <= 0.5:
+                        report["discovery_timed_out"] = True
+                        report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
+                        break
                     ev = evaluate_candidate(
                         c,
                         req_text,
                         existing_inventory=inventory,
                         trusted_owners=self.trusted_owners,
                         fetch_skill_md_fn=self.fetch_skill_md_fn,
+                        fetch_timeout=min(5.0, rem_eval),
                     )
                     report["candidates_evaluated"].append(ev.to_dict())
                     if ev.is_safe and not ev.is_duplicate and ev.relevance_score >= 20.0:

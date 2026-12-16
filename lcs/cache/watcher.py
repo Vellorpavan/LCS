@@ -182,6 +182,7 @@ class FilesystemWatcher:
             prev_inodes = self._inode_map
 
             # 1. Detect Deleted or Renamed resources
+            deleted_candidates: List[Tuple[str, StatMetadata]] = []
             for old_path, old_stat in prev_snapshot.items():
                 if old_path not in current_stats:
                     # Check if inode still exists at another path (Rename detection)
@@ -197,15 +198,43 @@ class FilesystemWatcher:
                             stat_meta=current_stats.get(new_path)
                         ))
                     else:
-                        deltas.append(DeltaChange(
-                            kind=ChangeKind.DELETED,
-                            path=old_path,
-                            stat_meta=None
-                        ))
+                        deleted_candidates.append((old_path, old_stat))
+
+            # Fallback rename matching by (st_size, st_mtime_ns) when st_ino == 0
+            matched_new_paths: Set[str] = set()
+            for old_path, old_stat in deleted_candidates:
+                matched_path = None
+                if old_stat.st_ino == 0 and not old_stat.is_dir:
+                    for curr_path, curr_stat in current_stats.items():
+                        if (
+                            curr_path not in prev_snapshot
+                            and curr_path not in matched_new_paths
+                            and not curr_stat.is_dir
+                            and curr_stat.st_size == old_stat.st_size
+                            and curr_stat.st_mtime_ns == old_stat.st_mtime_ns
+                        ):
+                            matched_path = curr_path
+                            matched_new_paths.add(curr_path)
+                            break
+                if matched_path:
+                    deltas.append(DeltaChange(
+                        kind=ChangeKind.RENAMED,
+                        path=matched_path,
+                        old_path=old_path,
+                        stat_meta=current_stats.get(matched_path)
+                    ))
+                else:
+                    deltas.append(DeltaChange(
+                        kind=ChangeKind.DELETED,
+                        path=old_path,
+                        stat_meta=None
+                    ))
 
             # 2. Detect Added or Modified resources
             for curr_path, curr_stat in current_stats.items():
                 if curr_path not in prev_snapshot:
+                    if curr_path in matched_new_paths:
+                        continue
                     # If this was already emitted as RENAMED in step 1, skip duplicate ADDED
                     if curr_stat.st_ino != 0:
                         key = (curr_stat.st_ino, curr_stat.st_dev)
