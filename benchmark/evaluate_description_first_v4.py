@@ -86,6 +86,33 @@ def main() -> None:
 
             prec = tp / (tp + fp) if (tp + fp) else 1.0
             rec = tp / (tp + fn) if (tp + fn) else 1.0
+
+            # Separate inventory-aware interpretation (built-in starter_skills include python-scaffold and test-runner)
+            inv_tp = inv_fp = inv_fn = inv_ff = 0
+            local_latencies = latencies[:8]
+            ext_latencies = latencies[8:]
+            for case in FROZEN_V4_CASES:
+                res = ci.plan_call_me(case["objective"])
+                sel = sorted({s.get("capability_urn", "").split(":")[-1] for s in res.get("steps", [])})
+                if case["id"] == "v4-08":
+                    exp_set = {"python-scaffold", "test-runner"}
+                    s_set = set(sel)
+                    inv_tp += len(s_set & exp_set)
+                    inv_fp += len(s_set - exp_set)
+                    inv_fn += len(exp_set - s_set)
+                elif case["expect_gap"]:
+                    if sel and res.get("status") == "PLAN_READY":
+                        inv_ff += 1
+                        inv_fp += len(sel)
+                else:
+                    exp_set = set(case["expected"])
+                    s_set = set(sel)
+                    inv_tp += len(s_set & exp_set)
+                    inv_fp += len(s_set - exp_set)
+                    inv_fn += len(exp_set - s_set)
+            inv_prec = inv_tp / (inv_tp + inv_fp) if (inv_tp + inv_fp) else 1.0
+            inv_rec = inv_tp / (inv_tp + inv_fn) if (inv_tp + inv_fn) else 1.0
+
             print(json.dumps({
                 "dataset": "frozen_description_first_v4",
                 "cases": len(FROZEN_V4_CASES),
@@ -93,7 +120,15 @@ def main() -> None:
                 "recall": round(rec, 4),
                 "false_fulfillment_count": ff,
                 "avg_planning_ms": round(sum(latencies) / len(latencies), 2),
+                "local_planning_avg_ms": round(sum(local_latencies) / len(local_latencies), 2),
+                "external_gap_avg_ms": round(sum(ext_latencies) / len(ext_latencies), 2) if ext_latencies else 0.0,
                 "failures": failures,
+                "inventory_aware_v4": {
+                    "note": "Accounts for built-in lcs/starter_skills (python-scaffold, test-runner) satisfying v4-08",
+                    "precision": round(inv_prec, 4),
+                    "recall": round(inv_rec, 4),
+                    "false_fulfillment_count": inv_ff,
+                },
             }, indent=2))
     finally:
         if prev_home is None:

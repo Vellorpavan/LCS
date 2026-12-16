@@ -127,3 +127,30 @@ def test_portable_clean_venv_installation(built_wheel):
         assert res.returncode == 0
         assert not os.path.exists(global_ag)
         assert not os.path.exists(global_cl)
+
+
+def test_stale_and_incompatible_executable_detection(tmp_path):
+    """Confirms SlashCommandGenerator detects missing or outdated lcs executables and rendered templates check call-me-plan."""
+    from lcs.interface.generators import SlashCommandGenerator
+
+    # 1. Rendered template includes call-me-plan compatibility probe
+    rendered = SlashCommandGenerator._render_with_resolved_executables(SlashCommandGenerator.OPENCODE_COMMAND_TEMPLATE)
+    assert "call-me-plan --help" in rendered
+
+    # 2. Missing pinned executable is flagged
+    missing_cmd = tmp_path / "call-me-missing.md"
+    missing_cmd.write_text('LCS_CMD="$( [ -x "/nonexistent/bin/lcs" ] && printf %s "/nonexistent/bin/lcs" )"\n', encoding="utf-8")
+    ok, msg = SlashCommandGenerator.validate_command_file(str(missing_cmd))
+    assert not ok
+    assert "missing" in msg.lower()
+
+    # 3. Outdated executable lacking call-me-plan is flagged
+    if sys.platform != "win32":
+        old_lcs = tmp_path / "lcs"
+        old_lcs.write_text("#!/bin/sh\nif [ \"$1\" = \"call-me-plan\" ]; then exit 2; fi\nexit 0\n", encoding="utf-8")
+        old_lcs.chmod(0o755)
+        stale_cmd = tmp_path / "call-me-stale.md"
+        stale_cmd.write_text(f'LCS_CMD="$( [ -x "{old_lcs}" ] && printf %s "{old_lcs}" )"\n', encoding="utf-8")
+        ok2, msg2 = SlashCommandGenerator.validate_command_file(str(stale_cmd))
+        assert not ok2
+        assert "outdated" in msg2.lower() or "incompatible" in msg2.lower()

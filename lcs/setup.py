@@ -417,12 +417,22 @@ class SetupDiagnostics:
                 continue
             if h_info.is_detected:
                 if h_info.command_status == "INSTALLED":
-                    checks.append(DiagnosticCheck(
-                        category="AGENT_INTEGRATIONS",
-                        name=f"agent_{h_info.environment}",
-                        status="PASS",
-                        message=f"{h_info.name} detected; /call-me integration is active: {h_info.command_target_path}"
-                    ))
+                    valid_cmd, valid_msg = SlashCommandGenerator.validate_command_file(h_info.command_target_path)
+                    if valid_cmd:
+                        checks.append(DiagnosticCheck(
+                            category="AGENT_INTEGRATIONS",
+                            name=f"agent_{h_info.environment}",
+                            status="PASS",
+                            message=f"{h_info.name} detected; /call-me integration is active: {h_info.command_target_path}"
+                        ))
+                    else:
+                        checks.append(DiagnosticCheck(
+                            category="AGENT_INTEGRATIONS",
+                            name=f"agent_{h_info.environment}",
+                            status="WARN",
+                            message=f"{h_info.name} integration is stale or incompatible ({valid_msg}): {h_info.command_target_path}",
+                            remediation=f"Run 'lcs setup --repair' or 'lcs install-command --environment {h_info.environment} --overwrite' to update the executable path."
+                        ))
                 elif h_info.command_status == "CONFLICT":
                     checks.append(DiagnosticCheck(
                         category="AGENT_INTEGRATIONS",

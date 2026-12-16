@@ -473,6 +473,10 @@ class FindSkillsAcquisitionCoordinator:
         fetch_skill_md_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
         resolve_commit_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
         require_pinned_commit: bool = True,
+        search_timeout: Optional[float] = None,
+        discovery_budget_seconds: Optional[float] = None,
+        search_retries: int = 1,
+        progress_callback: Optional[Callable[[str], None]] = None,
     ):
         self.policy = policy or AcquisitionPolicy.resolve()
         self.trusted_owners = trusted_owners if trusted_owners is not None else set(DEFAULT_TRUSTED_OWNERS)
@@ -483,6 +487,18 @@ class FindSkillsAcquisitionCoordinator:
         self.fetch_skill_md_fn = fetch_skill_md_fn
         self.resolve_commit_fn = resolve_commit_fn
         self.require_pinned_commit = require_pinned_commit
+        try:
+            env_timeout = float(os.environ.get("LCS_FIND_SKILLS_TIMEOUT", "15"))
+        except (TypeError, ValueError):
+            env_timeout = 15.0
+        try:
+            env_budget = float(os.environ.get("LCS_FIND_SKILLS_BUDGET_SECONDS", "45"))
+        except (TypeError, ValueError):
+            env_budget = 45.0
+        self.search_timeout = max(1.0, float(search_timeout if search_timeout is not None else env_timeout))
+        self.discovery_budget_seconds = max(1.0, float(discovery_budget_seconds if discovery_budget_seconds is not None else env_budget))
+        self.search_retries = max(0, int(search_retries))
+        self.progress_callback = progress_callback
 
     def _run_skills_cli(self, args: List[str], cwd: str, timeout: int = 45) -> subprocess.CompletedProcess:
         env = dict(os.environ)
@@ -873,6 +889,8 @@ class FindSkillsAcquisitionCoordinator:
             "acquired_skills": [],
             "bootstrap_receipt": None,
             "status": "NO_ACTION",
+            "discovery_timed_out": False,
+            "recovery_action": None,
             "latency_ms": 0.0,
         }
 
@@ -925,14 +943,49 @@ class FindSkillsAcquisitionCoordinator:
             for q in queries:
                 if q in seen_queries or iterations >= self.max_iterations:
                     continue
+                if (time.perf_counter() - t_start) >= self.discovery_budget_seconds:
+                    report["discovery_timed_out"] = True
+                    report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
+                    break
                 seen_queries.add(q)
                 iterations += 1
                 report["queries_executed"].append(q)
+                if self.progress_callback is not None:
+                    self.progress_callback(f"Searching external Find Skills ({iterations}/{self.max_iterations}): {q}")
 
-                try:
-                    proc = self._run_skills_cli(["find", q], cwd=workspace_root, timeout=30)
-                except Exception as exc:
-                    report["rejected_candidates"].append({"query": q, "reason": f"Search failed: {exc}"})
+                proc = None
+                last_exc: Optional[Exception] = None
+                for attempt in range(self.search_retries + 1):
+                    remaining = self.discovery_budget_seconds - (time.perf_counter() - t_start)
+                    if remaining <= 0.5:
+                        report["discovery_timed_out"] = True
+                        report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
+                        break
+                    call_timeout = max(1.0, min(self.search_timeout, remaining))
+                    try:
+                        proc = self._run_skills_cli(["find", q], cwd=workspace_root, timeout=call_timeout)
+                        last_exc = None
+                        break
+                    except subprocess.TimeoutExpired as exc:
+                        last_exc = exc
+                        report["discovery_timed_out"] = True
+                        report["recovery_action"] = "External discovery timed out; local inventory preserved and unresolved gaps remain blocked."
+                        if attempt >= self.search_retries:
+                            break
+                    except KeyboardInterrupt:
+                        report["status"] = "CANCELLED"
+                        report["recovery_action"] = "External discovery cancelled; local inventory preserved and unresolved gaps remain blocked."
+                        report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                        return report
+                    except Exception as exc:
+                        last_exc = exc
+                        break
+
+                if last_exc is not None or proc is None:
+                    if last_exc is not None:
+                        report["rejected_candidates"].append({"query": q, "reason": f"Search failed: {last_exc}"})
+                    if report["discovery_timed_out"]:
+                        break
                     continue
 
                 if proc.returncode != 0:
