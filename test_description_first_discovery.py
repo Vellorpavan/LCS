@@ -371,6 +371,85 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             plan = ci.plan_call_me("Configure Terraform Kubernetes multi-region cluster ingress", workspace_root=ws)
             self.assertEqual(plan.get("status"), "PLAN_BLOCKED", plan)
 
+    def test_11_host_decision_with_missing_capabilities_blocks_and_omitted_caller_role_rejected(self) -> None:
+        from lcs.cli import main as cli_main
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "k8s-helper", "Designs Kubernetes cluster ingress and deployments.")
+        _write_skill(ws, "doc-helper", "Authors concise operator documentation and runbooks.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            blocked_hd = ci.plan_call_me(
+                "Configure Terraform Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "covers_requirements": ["req-item-1"]},
+                        ],
+                        "missing_capabilities": [
+                            {"requirement_id": "req-item-2", "needed_capability": "terraform"}
+                        ],
+                    }
+                },
+            )
+            self.assertEqual(blocked_hd.get("status"), "PLAN_BLOCKED", blocked_hd)
+
+            ready_plan = ci.plan_call_me(
+                "Configure Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "step_id": "step-1-k8s", "role": "k8s-eng", "expected_deliverables": ["k8s.yaml"]},
+                            {"urn": by_name["doc-helper"].urn, "step_id": "step-2-doc", "role": "doc-eng", "expected_deliverables": ["RUNBOOK.md"]},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(ready_plan.get("status"), "PLAN_READY")
+            run_id = ready_plan["request_id"]
+            for idx, st in enumerate(ready_plan["steps"]):
+                ctx.call_me.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=f"inv-role-{idx}", instructions_supplied=True, instructions_applied=True,
+                    workspace_root=ws,
+                )
+            pcm = ProjectContractManager(ws)
+            pcm.publish_contribution(
+                contributor_role=ready_plan["steps"][0]["role"],
+                invocation_id="inv-role-0",
+                kind="knowledge",
+                topic="k8s_config",
+                payload={"file": "k8s.yaml"},
+                target_roles=[ready_plan["steps"][1]["role"]],
+                run_id=run_id,
+                plan_revision=0,
+            )
+
+        # CLI call-me-sync with omitted --caller-role MUST default to delivery_only and fail sync_verified
+        rc = cli_main([
+            "--root", os.path.join(ws, ".lcs"),
+            "call-me-sync", "--run-id", run_id, "--workspace", ws,
+            "--role", ready_plan["steps"][1]["role"],
+            "--invocation-id", "inv-role-1",
+            "--acknowledge",
+        ])
+        self.assertEqual(rc, 0)
+        with open(os.path.join(ws, "k8s.yaml"), "w", encoding="utf-8") as f:
+            f.write("kind: Ingress\n")
+        with open(os.path.join(ws, "RUNBOOK.md"), "w", encoding="utf-8") as f:
+            f.write("# Runbook\n")
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ver = ctx.call_me.verify_deliverables(
+                run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], verification_commands=[], workspace_root=ws,
+            )
+            self.assertFalse(ver["sync_verified"], f"Omitted caller_role must not pass sync_verified: {ver}")
+
 
 if __name__ == "__main__":
     unittest.main()

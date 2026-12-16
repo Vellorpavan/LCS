@@ -1216,10 +1216,16 @@ class LCSCoreBridge:
             or (isinstance(host_decision, dict) and host_decision.get("verification_only"))
         )
         has_validation_errors = bool(reasoning_res and getattr(reasoning_res, "validation_errors", None))
-        has_unresolved_gaps = (not host_decision) and bool(
+        hd_missing = bool(isinstance(host_decision, dict) and (host_decision.get("missing_capabilities") or []))
+        hd_has_cov_ids = bool(
+            isinstance(host_decision, dict)
+            and any(isinstance(it, dict) and it.get("covers_requirements") for it in (host_decision.get("selected_capabilities") or []))
+        )
+        has_unresolved_gaps = bool(
             reasoning_res
             and getattr(reasoning_res, "gaps", None)
             and not getattr(reasoning_res, "coverage_complete", True)
+            and (not host_decision or hd_missing or hd_has_cov_ids)
         )
         is_blocked_plan = (not verification_only) and (
             not steps or not waves or has_unresolved_gaps or (has_validation_errors and not steps)
