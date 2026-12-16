@@ -1216,7 +1216,7 @@ class LCSCoreBridge:
             or (isinstance(host_decision, dict) and host_decision.get("verification_only"))
         )
         has_validation_errors = bool(reasoning_res and getattr(reasoning_res, "validation_errors", None))
-        has_unresolved_gaps = bool(
+        has_unresolved_gaps = (not host_decision) and bool(
             reasoning_res
             and getattr(reasoning_res, "gaps", None)
             and not getattr(reasoning_res, "coverage_complete", True)
