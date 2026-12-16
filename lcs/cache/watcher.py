@@ -200,22 +200,28 @@ class FilesystemWatcher:
                     else:
                         deleted_candidates.append((old_path, old_stat))
 
-            # Fallback rename matching by (st_size, st_mtime_ns) when st_ino == 0
+            # Fallback rename matching by unique (st_size, st_mtime_ns) when st_ino == 0 and file is non-empty
             matched_new_paths: Set[str] = set()
+            fallback_old_counts: Dict[Tuple[int, int], int] = {}
+            for old_path, old_stat in deleted_candidates:
+                if old_stat.st_ino == 0 and not old_stat.is_dir and old_stat.st_size > 0:
+                    fk = (old_stat.st_size, old_stat.st_mtime_ns)
+                    fallback_old_counts[fk] = fallback_old_counts.get(fk, 0) + 1
+
+            fallback_new_by_key: Dict[Tuple[int, int], List[str]] = {}
+            for curr_path, curr_stat in current_stats.items():
+                if curr_path not in prev_snapshot and not curr_stat.is_dir and curr_stat.st_size > 0:
+                    fk = (curr_stat.st_size, curr_stat.st_mtime_ns)
+                    fallback_new_by_key.setdefault(fk, []).append(curr_path)
+
             for old_path, old_stat in deleted_candidates:
                 matched_path = None
-                if old_stat.st_ino == 0 and not old_stat.is_dir:
-                    for curr_path, curr_stat in current_stats.items():
-                        if (
-                            curr_path not in prev_snapshot
-                            and curr_path not in matched_new_paths
-                            and not curr_stat.is_dir
-                            and curr_stat.st_size == old_stat.st_size
-                            and curr_stat.st_mtime_ns == old_stat.st_mtime_ns
-                        ):
-                            matched_path = curr_path
-                            matched_new_paths.add(curr_path)
-                            break
+                if old_stat.st_ino == 0 and not old_stat.is_dir and old_stat.st_size > 0:
+                    fk = (old_stat.st_size, old_stat.st_mtime_ns)
+                    cands = fallback_new_by_key.get(fk, [])
+                    if fallback_old_counts.get(fk, 0) == 1 and len(cands) == 1 and cands[0] not in matched_new_paths:
+                        matched_path = cands[0]
+                        matched_new_paths.add(matched_path)
                 if matched_path:
                     deltas.append(DeltaChange(
                         kind=ChangeKind.RENAMED,
