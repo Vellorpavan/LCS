@@ -29,7 +29,7 @@ from .base import (
     SubagentHandle
 )
 from .probes import LiveProbeEngine
-from ..skills import SafeFileReader, DiscoveryRootResolver, MAX_INSTRUCTION_FILE_SIZE
+from ..skills import SafeFileReader, MAX_INSTRUCTION_FILE_SIZE
 
 
 class GenericPOSIXAdapter(EnvironmentAdapter):

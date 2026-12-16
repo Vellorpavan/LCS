@@ -27,7 +27,10 @@ htmlcov/
 
 # LCS runtime directories (local databases, CAS blobs, receipts, temporary keys)
 .lcs/
+cas/
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 audit/
 keys/
@@ -35,6 +38,11 @@ keys/
 *.key
 key_ring.json
 .key_ring.json.tmp.*
+skills-lock.json
+.claude/
+.opencode/
+inventory_app/
+benchmark_results_*.json
 
 # Environment / IDE
 .env

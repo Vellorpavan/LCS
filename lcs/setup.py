@@ -16,7 +16,7 @@ import sys
 import shutil
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 
 from lcs.config import LCSConfig
 from lcs.context import LCSContext

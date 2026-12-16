@@ -10,7 +10,6 @@ Adapter for Google Antigravity multi-agent systems:
 """
 
 import os
-import sys
 import re
 import datetime
 from typing import Dict, Any, List, Optional

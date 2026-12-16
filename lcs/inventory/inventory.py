@@ -20,7 +20,7 @@ import logging
 import hashlib
 import datetime
 import contextlib
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 try:
     import yaml

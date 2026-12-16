@@ -9,7 +9,7 @@ import os
 import re
 import hashlib
 import logging
-from typing import Dict, Any, List, Optional, Tuple, Set
+from typing import Dict, Any, List, Optional, Set
 
 try:
     import yaml

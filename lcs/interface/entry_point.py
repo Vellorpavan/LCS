@@ -14,14 +14,12 @@ Invariants:
 """
 
 import os
-import re
-import shlex
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
-from .contract import TaskRequest, InvocationResponse, ConsentState
+from .contract import TaskRequest, InvocationResponse
 from .core_bridge import LCSCoreBridge
-from ..adapters import AdapterRegistry, EnvironmentKind
+from ..adapters import EnvironmentKind
 
 logger = logging.getLogger("lcs.interface.call_me")
 

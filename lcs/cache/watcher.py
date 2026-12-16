@@ -17,7 +17,7 @@ import time
 import queue
 import logging
 import threading
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .models import ChangeKind, StatMetadata, DeltaChange
 from ..skills import DiscoveryRootResolver, PathTraversalSecurityError

@@ -15,7 +15,6 @@ Zero external paid API keys or heavy GPU runtimes required.
 from collections import defaultdict
 import functools
 import re
-import math
 from typing import Dict, Any, List, Set, Tuple, Optional
 
 # Out-of-Domain Guardrails (Explicit Abstention)

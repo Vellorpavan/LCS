@@ -18,10 +18,9 @@ import hashlib
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 
 from ..skills import SafeFileReader, MAX_INSTRUCTION_FILE_SIZE
-from ..config import LCSConfig
 
 logger = logging.getLogger("lcs.hydration.project_context")
 

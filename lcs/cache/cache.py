@@ -17,7 +17,7 @@ import json
 import sqlite3
 import logging
 import hashlib
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import Dict, Any, List, Optional, Set
 
 from .models import ChangeKind, StatMetadata, CapabilitySummary, DeltaChange
 from .delta import DeltaEngine
@@ -33,7 +33,7 @@ from ..skills import (
     ensure_skill_intelligence_schema,
     SkillIngestionService,
 )
-from ..adapters import ActivationIntegrityVerifier, ContentIntegrityMismatchError
+from ..adapters import ActivationIntegrityVerifier
 
 logger = logging.getLogger("lcs.cache")
 

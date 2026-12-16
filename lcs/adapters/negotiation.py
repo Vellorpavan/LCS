@@ -12,7 +12,7 @@ Supports:
 """
 
 from enum import Enum
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, Any, List, Optional
 
 from .base import EnvironmentAdapter, AdapterFeature

@@ -17,7 +17,6 @@ Complies with LCS Core Invariants:
 """
 
 import os
-import sys
 import stat
 import json
 import uuid
@@ -25,7 +24,7 @@ import hashlib
 import re
 from enum import Enum
 from dataclasses import dataclass, field, asdict
-from typing import Dict, Any, List, Optional, Set, Tuple, Union
+from typing import Dict, Any, List, Optional, Set, Tuple
 from datetime import datetime, timezone
 import errno
 
