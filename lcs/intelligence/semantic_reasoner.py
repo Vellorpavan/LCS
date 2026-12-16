@@ -1434,6 +1434,30 @@ class SemanticReasoner:
                         suggested_discovery_urn=discovery_urn,
                     )
                 )
+            else:
+                req_spec_markers = {
+                    w for w in re.split(r"[^a-z0-9_+#.-]+", req.text.lower())
+                    if w in cls._CONTRADICTORY_DOMAIN_MARKERS
+                }
+                if req_spec_markers:
+                    req_sel_urns = {s.urn for s in selected_by_urn.values() if req.id in s.covers_requirements}
+                    covered_spec = set()
+                    for rec_sel in all_records:
+                        if getattr(rec_sel, "urn", None) in req_sel_urns:
+                            sel_blob = f"{getattr(rec_sel, 'name', '')} {getattr(rec_sel, 'description', '') or ''} {(getattr(rec_sel, 'raw_content', '') or '')[:1500]}".lower()
+                            sel_words = set(re.split(r"[^a-z0-9_+#.-]+", sel_blob))
+                            covered_spec |= (req_spec_markers & sel_words)
+                    uncovered_spec = sorted(req_spec_markers - covered_spec)
+                    if uncovered_spec:
+                        gaps.append(
+                            CapabilityGap(
+                                requirement_id=req.id,
+                                requirement_text=req.text,
+                                reason=f"Partial coverage only: missing capability for specialized domain(s) {uncovered_spec}",
+                                discovery_query=" ".join(uncovered_spec) + " " + req.text,
+                                suggested_discovery_urn=discovery_urn,
+                            )
+                        )
 
         # Confidence-aware fallback: preserve top-3 strong whole-objective retrieval hits only when gaps remain or nothing selected
         obj_wants_testing = any(w in objective.lower() for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
@@ -1574,6 +1598,9 @@ class SemanticReasoner:
             action_verbs = ("research", "compare", "analyze", "analyse", "evaluate", "summarize", "investigate", "explain", "document", "review", "audit")
             remaining_gaps = []
             for g in gaps:
+                if str(g.reason or "").startswith("Partial coverage only:"):
+                    remaining_gaps.append(g)
+                    continue
                 g_words = {w for w in re.split(r"[^a-z0-9]+", g.requirement_text.lower()) if len(w) >= 3 and w not in STOPWORDS}
                 g_verbs = g_words & set(action_verbs)
                 g_subj = g_words - cls._ELIGIBILITY_GENERIC_WORDS

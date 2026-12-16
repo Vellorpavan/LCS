@@ -461,6 +461,9 @@ class ProjectContractManager:
         invocation_id: Optional[str] = None,
         record_delivery: bool = False,
         run_id: Optional[str] = None,
+        ack_provenance: str = "specialist_invocation",
+        caller_role: Optional[str] = None,
+        plan_revision: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Returns only contributions relevant to `role` (targeted to `role`, affecting a
@@ -541,26 +544,34 @@ class ProjectContractManager:
             deliveries = board.setdefault("deliveries", [])
             now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
             clean_inv = (invocation_id or "").strip() or None
+            resolved_prov = ack_provenance
+            if caller_role and caller_role.strip().lower() in ("coordinator", "orchestrator", "host"):
+                resolved_prov = "coordinator_post_completion"
+            elif not clean_inv:
+                resolved_prov = "delivery_only"
+            is_specialist_ack = bool(clean_inv) and resolved_prov == "specialist_invocation"
             existing = {
-                (d.get("contribution_id"), d.get("role"), d.get("invocation_id"))
+                (d.get("contribution_id"), d.get("role"), d.get("invocation_id"), d.get("ack_provenance"))
                 for d in deliveries if isinstance(d, dict)
             }
             added = False
             for entry in relevant:
                 cid = entry.get("contribution_id")
-                key = (cid, role, clean_inv)
+                key = (cid, role, clean_inv, resolved_prov)
                 if cid and key not in existing:
                     deliveries.append({
                         "contribution_id": cid,
                         "role": role,
                         "invocation_id": clean_inv,
-                        "consumed_by_invocation_id": clean_inv,
-                        "consumed_at": now_iso if clean_inv else None,
-                        "delivery_state": "CONSUMED" if clean_inv else "DELIVERED",
-                        "ack_provenance": "specialist_invocation" if clean_inv else "delivery_only",
+                        "consumed_by_invocation_id": clean_inv if is_specialist_ack else None,
+                        "consumed_at": now_iso if is_specialist_ack else None,
+                        "delivery_state": "CONSUMED" if is_specialist_ack else "DELIVERED",
+                        "ack_provenance": resolved_prov,
+                        "caller_role": caller_role or ("specialist" if is_specialist_ack else "coordinator"),
+                        "plan_revision": plan_revision if plan_revision is not None else entry.get("plan_revision"),
                         "run_id": active_run_id,
                         "contract_version": self.version,
-                        "acknowledged": bool(clean_inv),
+                        "acknowledged": is_specialist_ack,
                         "timestamp": now_iso,
                     })
                     existing.add(key)
@@ -577,11 +588,18 @@ class ProjectContractManager:
         invocation_id: str,
         contribution_ids: Optional[List[str]] = None,
         run_id: Optional[str] = None,
+        ack_provenance: str = "specialist_invocation",
+        caller_role: Optional[str] = None,
+        plan_revision: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Records explicit acknowledgment of delivered collective context by a specialist invocation."""
         clean_inv = (invocation_id or "").strip()
         if not clean_inv or len(clean_inv) < 4 or clean_inv.lower() in self._PLACEHOLDER_INVOCATIONS:
             raise ValueError(f"Invalid invocation_id '{invocation_id}' for context acknowledgment.")
+        resolved_prov = ack_provenance
+        if caller_role and caller_role.strip().lower() in ("coordinator", "orchestrator", "host"):
+            resolved_prov = "coordinator_post_completion"
+        is_specialist_ack = resolved_prov == "specialist_invocation"
         board = self.contract.setdefault("collective_board", {"contributions": [], "replans": [], "deliveries": []})
         deliveries = board.setdefault("deliveries", [])
         target_ids = set(contribution_ids or [])
@@ -595,9 +613,15 @@ class ProjectContractManager:
                 "contribution_id": cid,
                 "role": role,
                 "invocation_id": clean_inv,
+                "consumed_by_invocation_id": clean_inv if is_specialist_ack else None,
+                "consumed_at": now_iso if is_specialist_ack else None,
+                "delivery_state": "CONSUMED" if is_specialist_ack else "DELIVERED",
+                "ack_provenance": resolved_prov,
+                "caller_role": caller_role or ("specialist" if is_specialist_ack else "coordinator"),
+                "plan_revision": plan_revision,
                 "run_id": active_run_id,
                 "contract_version": self.version,
-                "acknowledged": True,
+                "acknowledged": is_specialist_ack,
                 "timestamp": now_iso,
             })
             acked.append(cid)

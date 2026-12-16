@@ -232,6 +232,142 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
         # Secondary noun phrase with parenthetical annotation stays attached rather than creating an ungrounded stub
         self.assertTrue(all("examples (scenario 3)" not in r.text or "Python CLI" in r.text or "pytest" in r.text for r in reqs_paren), [r.text for r in reqs_paren])
 
+    def test_09_coordinator_cannot_manufacture_sync_consumption_with_invocation_id(self) -> None:
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "pg-mig-v2", "Audits SQLite schema migrations and writes audit_report.json.")
+        _write_skill(ws, "coda-atlas", "Authors operator migration runbooks in MIGRATION_RUNBOOK.md.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me("Audit SQLite schema migrations and write operator documentation", workspace_root=ws)
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            steps = plan["steps"]
+            self.assertGreaterEqual(len(steps), 2)
+
+            s0, s1 = steps[0], steps[1]
+            inv0, inv1 = "conv-spec-0001", "conv-spec-0002"
+            ci.record_step_execution(
+                run_id=run_id, step_id=s0["step_id"], actual_role=s0["role"],
+                invocation_id=inv0, outcome="SUCCEEDED", instructions_supplied=True,
+                instructions_applied=True, workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id=s1["step_id"], actual_role=s1["role"],
+                invocation_id=inv1, outcome="SUCCEEDED", instructions_supplied=True,
+                instructions_applied=True, workspace_root=ws,
+            )
+
+            mgr = ProjectContractManager(ws)
+            mgr.publish_contribution(
+                contributor_role=s0["role"],
+                invocation_id=inv0,
+                kind="evidence",
+                topic="audit_findings",
+                payload={"artifact": "audit_report.json"},
+                target_roles=[s1["role"]],
+                run_id=run_id,
+                plan_revision=0,
+            )
+
+            # Coordinator supplying specialist invocation_id post-completion must NOT pass sync_verified
+            mgr.get_relevant_context(
+                s1["role"], invocation_id=inv1, record_delivery=True, run_id=run_id,
+                caller_role="coordinator", plan_revision=0,
+            )
+            with open(os.path.join(ws, "audit_report.json"), "w") as f:
+                f.write('{"ok": true}\n')
+            with open(os.path.join(ws, "MIGRATION_RUNBOOK.md"), "w") as f:
+                f.write("# Runbook\n")
+
+            v_coord = ci.verify_deliverables(
+                run_id=run_id,
+                expected_files=["audit_report.json", "MIGRATION_RUNBOOK.md"],
+                workspace_root=ws,
+            )
+            self.assertFalse(v_coord["sync_verified"])
+            self.assertFalse(v_coord["objective_fulfilled"])
+
+            # Stale plan_revision delivery must also NOT pass after reconciliation to rev 1
+            mgr.contract["collective_board"]["deliveries"] = []
+            mgr._save()
+            mgr.get_relevant_context(
+                s1["role"], invocation_id=inv1, record_delivery=True, run_id=run_id,
+                caller_role="specialist", plan_revision=0,
+            )
+            ci.reconcile_plan(
+                run_id=run_id,
+                revised_deliverables=["audit_report.json", "MIGRATION_RUNBOOK.md"],
+                justification="Align expected files",
+                workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id=s0["step_id"], actual_role=s0["role"],
+                invocation_id=inv0, outcome="SUCCEEDED", instructions_supplied=True,
+                instructions_applied=True, workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id=s1["step_id"], actual_role=s1["role"],
+                invocation_id=inv1, outcome="SUCCEEDED", instructions_supplied=True,
+                instructions_applied=True, workspace_root=ws,
+            )
+            mgr = ProjectContractManager(ws)
+            mgr.publish_contribution(
+                contributor_role=s0["role"],
+                invocation_id=inv0,
+                kind="evidence",
+                topic="audit_findings_rev1",
+                payload={"artifact": "audit_report.json"},
+                target_roles=[s1["role"]],
+                run_id=run_id,
+                plan_revision=1,
+            )
+            # Only stale rev=0 delivery exists -> must still fail
+            v_stale = ci.verify_deliverables(
+                run_id=run_id,
+                expected_files=["audit_report.json", "MIGRATION_RUNBOOK.md"],
+                workspace_root=ws,
+            )
+            self.assertFalse(v_stale["sync_verified"])
+
+            # Authentic specialist consumption at active plan_revision=1 -> passes
+            mgr.get_relevant_context(
+                s1["role"], invocation_id=inv1, record_delivery=True, run_id=run_id,
+                caller_role="specialist", plan_revision=1,
+            )
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="conv-rev-009",
+                reviewed_files=["audit_report.json", "MIGRATION_RUNBOOK.md"],
+                decision="APPROVE", workspace_root=ws,
+            )
+            v_ok = ci.verify_deliverables(
+                run_id=run_id,
+                expected_files=["audit_report.json", "MIGRATION_RUNBOOK.md"],
+                workspace_root=ws,
+            )
+            self.assertTrue(v_ok["sync_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
+
+    def test_10_partial_capability_discovery_emits_gap_for_uncovered_domain(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(ws, "kubernetes-patterns", "Designs Kubernetes cluster ingress, deployments, and network policies.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            res = SemanticReasoner.reason_locally(
+                "Configure Terraform Kubernetes multi-region cluster ingress",
+                ctx.inventory,
+                active_host="antigravity",
+            )
+            sel_names = {s.name for s in res.selections}
+            self.assertIn("kubernetes-patterns", sel_names)
+            self.assertFalse(res.coverage_complete)
+            self.assertTrue(len(res.gaps) >= 1)
+            self.assertTrue(any("terraform" in g.reason.lower() for g in res.gaps))
+
 
 if __name__ == "__main__":
     unittest.main()
