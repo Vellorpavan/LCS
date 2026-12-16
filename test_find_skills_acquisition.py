@@ -589,3 +589,44 @@ def test_audit_fulfillment_and_stale_receipt_on_changed_artifact(tmp_path, monke
         assert stale_rec["fulfillment_status"] == "UNFULFILLED"
 
 
+def test_find_skills_bounded_timeout_and_graceful_recovery(tmp_path):
+    """External Find Skills timeouts must abort cleanly without fabricating expertise or fulfilling gaps."""
+    from lcs.intelligence.find_skills_provider import FindSkillsAcquisitionCoordinator, AcquisitionPolicy
+
+    calls = []
+    progress_msgs = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs.get("timeout")))
+        if cmd[1:] == ["--version"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="v22.20.0\n", stderr="")
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 15))
+
+    class FakeGap:
+        requirement_text = "Configure SAP S/4HANA ABAP payroll ledger"
+        discovery_query = "sap abap payroll"
+
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.TRUSTED_AUTO,
+        max_iterations=2,
+        search_timeout=5.0,
+        discovery_budget_seconds=10.0,
+        search_retries=1,
+        run_fn=fake_run,
+        which_fn=lambda name: f"/usr/bin/{name}",
+        progress_callback=progress_msgs.append,
+    )
+    inv = type("Inv", (), {"total_count": 0, "list_all": lambda self: []})()
+    report = coord.resolve_gaps(
+        gaps=[FakeGap()],
+        objective="Configure SAP S/4HANA ABAP payroll ledger",
+        workspace_root=str(tmp_path),
+        inventory=inv,
+    )
+    assert report["discovery_timed_out"] is True
+    assert report["acquired_skills"] == []
+    assert "timed out" in (report["recovery_action"] or "").lower()
+    assert len(progress_msgs) >= 1
+    assert any("TimeoutExpired" in str(r) or "timed out" in str(r).lower() for r in report["rejected_candidates"])
+
+

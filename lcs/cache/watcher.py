@@ -17,7 +17,7 @@ import time
 import queue
 import logging
 import threading
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .models import ChangeKind, StatMetadata, DeltaChange
 from ..skills import DiscoveryRootResolver, PathTraversalSecurityError
@@ -182,6 +182,7 @@ class FilesystemWatcher:
             prev_inodes = self._inode_map
 
             # 1. Detect Deleted or Renamed resources
+            deleted_candidates: List[Tuple[str, StatMetadata]] = []
             for old_path, old_stat in prev_snapshot.items():
                 if old_path not in current_stats:
                     # Check if inode still exists at another path (Rename detection)
@@ -197,15 +198,49 @@ class FilesystemWatcher:
                             stat_meta=current_stats.get(new_path)
                         ))
                     else:
-                        deltas.append(DeltaChange(
-                            kind=ChangeKind.DELETED,
-                            path=old_path,
-                            stat_meta=None
-                        ))
+                        deleted_candidates.append((old_path, old_stat))
+
+            # Fallback rename matching by unique (st_size, st_mtime_ns) when st_ino == 0 and file is non-empty
+            matched_new_paths: Set[str] = set()
+            fallback_old_counts: Dict[Tuple[int, int], int] = {}
+            for old_path, old_stat in deleted_candidates:
+                if old_stat.st_ino == 0 and not old_stat.is_dir and old_stat.st_size > 0:
+                    fk = (old_stat.st_size, old_stat.st_mtime_ns)
+                    fallback_old_counts[fk] = fallback_old_counts.get(fk, 0) + 1
+
+            fallback_new_by_key: Dict[Tuple[int, int], List[str]] = {}
+            for curr_path, curr_stat in current_stats.items():
+                if curr_path not in prev_snapshot and not curr_stat.is_dir and curr_stat.st_size > 0:
+                    fk = (curr_stat.st_size, curr_stat.st_mtime_ns)
+                    fallback_new_by_key.setdefault(fk, []).append(curr_path)
+
+            for old_path, old_stat in deleted_candidates:
+                matched_path = None
+                if old_stat.st_ino == 0 and not old_stat.is_dir and old_stat.st_size > 0:
+                    fk = (old_stat.st_size, old_stat.st_mtime_ns)
+                    cands = fallback_new_by_key.get(fk, [])
+                    if fallback_old_counts.get(fk, 0) == 1 and len(cands) == 1 and cands[0] not in matched_new_paths:
+                        matched_path = cands[0]
+                        matched_new_paths.add(matched_path)
+                if matched_path:
+                    deltas.append(DeltaChange(
+                        kind=ChangeKind.RENAMED,
+                        path=matched_path,
+                        old_path=old_path,
+                        stat_meta=current_stats.get(matched_path)
+                    ))
+                else:
+                    deltas.append(DeltaChange(
+                        kind=ChangeKind.DELETED,
+                        path=old_path,
+                        stat_meta=None
+                    ))
 
             # 2. Detect Added or Modified resources
             for curr_path, curr_stat in current_stats.items():
                 if curr_path not in prev_snapshot:
+                    if curr_path in matched_new_paths:
+                        continue
                     # If this was already emitted as RENAMED in step 1, skip duplicate ADDED
                     if curr_stat.st_ino != 0:
                         key = (curr_stat.st_ino, curr_stat.st_dev)

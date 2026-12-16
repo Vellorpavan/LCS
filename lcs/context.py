@@ -5,7 +5,6 @@ Central context managing initialized LCS storage, registry, policy, and discover
 """
 
 import os
-import sqlite3
 from typing import Optional
 from .config import LCSConfig
 from .adapters.codex import CodexAdapter
@@ -26,7 +25,7 @@ from .retrieval import (
 from .parameter import ParameterUnderstandingEngineV1
 from .planning import CapabilityPlanningEngineV1
 from .governance import ExecutionGovernanceEngineV1
-from .skills import SkillIntelligenceServiceV1, UnifiedRetrievalCoordinator
+from .skills import SkillIntelligenceServiceV1
 from .execution import ExecutionEngineV1
 from .adapters import (
     AdapterRegistry,

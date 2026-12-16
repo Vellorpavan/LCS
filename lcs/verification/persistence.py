@@ -15,13 +15,12 @@ Invariants:
 """
 
 import os
-import sys
 import json
 import uuid
 import hashlib
 import datetime
 import sqlite3
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 
 
 class VerificationAuditStore:

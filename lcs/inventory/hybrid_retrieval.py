@@ -15,7 +15,6 @@ Zero external paid API keys or heavy GPU runtimes required.
 from collections import defaultdict
 import functools
 import re
-import math
 from typing import Dict, Any, List, Set, Tuple, Optional
 
 # Out-of-Domain Guardrails (Explicit Abstention)
@@ -614,10 +613,24 @@ class HybridSemanticRetriever:
                 for st in re.split(r"[^a-z0-9]+", syn.lower()):
                     if len(st) >= 2:
                         lookup_terms.add(st)
+            hit_counts: Dict[int, int] = defaultdict(int)
             for term in lookup_terms:
                 hits = inv_index.get(term)
                 if hits:
                     cand_indices |= hits
+                    if len(hits) <= 250:
+                        for idx in hits:
+                            hit_counts[idx] += 1
+            if len(cand_indices) > 250 and hit_counts:
+                # Score all multi-hit / rare-term hits + workspace items, plus a bounded slice of remaining candidates
+                priority = set(ws_indices) | set(hit_counts.keys())
+                if len(priority) < max(limit * 10, 50):
+                    for idx in cand_indices:
+                        if idx not in priority:
+                            priority.add(idx)
+                            if len(priority) >= max(limit * 10, 50):
+                                break
+                cand_indices = priority
             iter_records = (inventory_records[i] for i in sorted(cand_indices))
         else:
             iter_records = inventory_records

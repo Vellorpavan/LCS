@@ -9,7 +9,7 @@ host agent environments (Google Antigravity, Claude Code, OpenCode, Generic POSI
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum, Flag, auto
-from typing import Dict, Any, List, Optional, Set
+from typing import Dict, Any, List, Optional
 import datetime
 import os
 

@@ -14,7 +14,7 @@ import json
 import uuid
 import hashlib
 import datetime
-from typing import Dict, Any, List, Set, Optional, Tuple
+from typing import Dict, Any, List, Set, Optional
 
 
 class ConcurrentContractConflictError(Exception):

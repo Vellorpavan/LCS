@@ -13,15 +13,12 @@ Evidence Levels:
   - UNKNOWN:    Undeclared or unavailable in evidence records.
 """
 
-import os
-import re
-import sys
 import json
 import time
 import uuid
 import hashlib
 import sqlite3
-from typing import Dict, Any, List, Optional, Tuple, Set
+from typing import Dict, Any, List, Optional, Tuple
 
 from cas_storage_engine_v2b import (
     SecureCASStorageEngine,

@@ -11,9 +11,9 @@ import re
 import json
 import hashlib
 from abc import ABC, abstractmethod
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Optional
 
-from .models import VerificationState, EvidenceTier, EvidenceRecord, VerificationResult
+from .models import VerificationState, EvidenceTier, VerificationResult
 from ..hydration.models import HydratedCapability
 
 

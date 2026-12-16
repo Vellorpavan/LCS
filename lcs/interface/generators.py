@@ -15,8 +15,7 @@ Invariants:
 """
 
 import os
-import shutil
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple
 
 
 class CommandGeneratorError(Exception):
@@ -233,23 +232,80 @@ When the user invokes `/call-me <objective>`:
 
     @classmethod
     def _render_with_resolved_executables(cls, template: str) -> str:
-        """Resolves the active Python/LCS executable paths so venvs work without manual PATH pinning."""
+        """Resolves the active Python/LCS executable paths and verifies call-me-plan compatibility."""
         import sys
         py_bin = sys.executable or "python3"
         lcs_bin = os.path.join(os.path.dirname(py_bin), "lcs")
         if os.path.isfile(lcs_bin) and os.access(lcs_bin, os.X_OK):
             rendered = template.replace(
                 "command -v lcs >/dev/null 2>&1 && lcs ",
-                f'[ -x "{lcs_bin}" ] && "{lcs_bin}" || command -v lcs >/dev/null 2>&1 && lcs ',
-            )
-            # Use subshell-safe conditional so || python3 fallback still works cleanly:
-            rendered = template.replace(
-                "command -v lcs >/dev/null 2>&1 && lcs ",
-                f'LCS_CMD="$( [ -x "{lcs_bin}" ] && printf %s "{lcs_bin}" || command -v lcs 2>/dev/null )" && [ -n "$LCS_CMD" ] && "$LCS_CMD" ',
+                f'LCS_CMD="$(for _cand in "{lcs_bin}" "$(command -v lcs 2>/dev/null)"; do [ -n "$_cand" ] && [ -x "$_cand" ] && "$_cand" call-me-plan --help >/dev/null 2>&1 && "$_cand" call-me-verify --help >/dev/null 2>&1 && printf %s "$_cand" && break; done)" && [ -n "$LCS_CMD" ] && "$LCS_CMD" ',
             )
             rendered = rendered.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
             return rendered
-        return template.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
+        rendered = template.replace(
+            "command -v lcs >/dev/null 2>&1 && lcs ",
+            'LCS_CMD="$(command -v lcs 2>/dev/null)" && [ -n "$LCS_CMD" ] && "$LCS_CMD" call-me-plan --help >/dev/null 2>&1 && "$LCS_CMD" call-me-verify --help >/dev/null 2>&1 && "$LCS_CMD" ',
+        )
+        return rendered.replace("|| python3 -m lcs.cli ", f'|| "{py_bin}" -m lcs.cli ')
+
+    @classmethod
+    def validate_command_file(cls, file_path: str) -> Tuple[bool, str]:
+        """Checks whether a generated command file points to an existing, compatible lcs executable."""
+        import re
+        import subprocess
+        import sys
+
+        if not os.path.isfile(file_path):
+            return False, f"Command file does not exist: {file_path}"
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                content = f.read()
+        except OSError as exc:
+            return False, f"Unable to read command file: {exc}"
+
+        # Extract pinned lcs or python paths if present
+        pinned_lcs = re.findall(r'\[ -x "([^"]+?[/\\]lcs(?:\.exe)?)" \]', content)
+        if not pinned_lcs:
+            pinned_lcs = re.findall(r'for _cand in "([^"]+?[/\\]lcs(?:\.exe)?)"', content)
+        for exe in pinned_lcs:
+            if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+                return False, f"Pinned executable missing or not executable: {exe}"
+            try:
+                proc = subprocess.run(
+                    [exe, "call-me-plan", "--help"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode != 0:
+                    return False, f"Pinned executable is outdated or incompatible (lacks call-me-plan): {exe}"
+            except Exception as exc:
+                return False, f"Failed to probe pinned executable {exe}: {exc}"
+
+        pinned_py = re.findall(r'\|\| "([^"]+)" -m lcs\.cli', content)
+        for py_exe in pinned_py:
+            if not (os.path.isfile(py_exe) and os.access(py_exe, os.X_OK)):
+                return False, f"Pinned Python executable missing: {py_exe}"
+
+        if not pinned_lcs and not pinned_py and "command -v lcs" in content:
+            which_lcs = shutil.which("lcs") if "shutil" in globals() else __import__("shutil").which("lcs")
+            if which_lcs:
+                try:
+                    proc = subprocess.run(
+                        [which_lcs, "call-me-plan", "--help"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if proc.returncode != 0:
+                        return False, f"Unpinned command file resolves incompatible PATH lcs: {which_lcs}"
+                except Exception:
+                    pass
+            elif not sys.executable:
+                return False, "Unpinned command file has no lcs on PATH"
+
+        return True, "ok"
 
     @classmethod
     def install_antigravity(

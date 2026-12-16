@@ -5,7 +5,7 @@ Implements directed dependency graph construction, Tarjan/DFS cycle detection,
 missing dependency validation, and deterministic topological resolution.
 """
 
-from typing import Dict, Any, List, Set, Optional, Tuple
+from typing import Dict, Any, List, Set, Optional
 from .models import ResourceType, DependencyType, DependencyNode, DependencyEdge
 
 

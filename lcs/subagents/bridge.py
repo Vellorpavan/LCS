@@ -9,10 +9,9 @@ import os
 import time
 import uuid
 import logging
-from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Callable
 
-from ..adapters.base import AdapterFeature, EnvironmentKind
+from ..adapters.base import AdapterFeature
 from .models import SubagentTask, SubagentTaskState, SubagentExecutionResult
 from ..verification.gates import AgentVerificationGate
 

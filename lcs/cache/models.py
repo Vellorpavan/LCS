@@ -9,8 +9,8 @@ import os
 import sys
 import stat
 from enum import Enum
-from dataclasses import dataclass, field, asdict
-from typing import Dict, Any, List, Optional, Set, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, Any, List, Optional, Tuple
 
 
 def _win32_get_file_id(path: str) -> Optional[Tuple[int, int]]:

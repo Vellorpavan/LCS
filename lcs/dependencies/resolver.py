@@ -5,9 +5,9 @@ Builds multi-resource dependency graphs from hydrated capabilities and computes
 deterministic resolution orders with cycle and missing dependency enforcement.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import List
 from .models import ResourceType, DependencyType, DependencyNode
-from .graph import DependencyGraph, DependencyError
+from .graph import DependencyGraph
 from ..hydration.models import HydratedCapability
 
 

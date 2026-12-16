@@ -17,10 +17,10 @@ import hashlib
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
-from .contract import TaskRequest, InvocationResponse, ConsentState
+from .contract import TaskRequest, InvocationResponse
 from ..hydration.models import HydratedCapability, ResourceUtilizationState
 from ..inventory.models import ResourceType
-from ..dependencies.graph import DependencyGraph, DependencyError
+from ..dependencies.graph import DependencyGraph
 from ..subagents.models import SubagentTask, SubagentExecutionResult
 from ..planning import (
     ExecutionPlan,
