@@ -452,10 +452,14 @@ class HybridSemanticRetriever:
             elif syn in r_tags:
                 score += 22.0
 
-        # 4. Character N-Gram Fuzzy Overlap (both name and description)
+        # 4. Character N-Gram Fuzzy Overlap (name, plus description fallback when description had no exact token hit)
         r_name_ngrams = get_character_ngrams(r_name, 3)
         sim_name = ngram_jaccard(query_ngrams, r_name_ngrams)
-        sim_desc = ngram_jaccard(query_ngrams, get_character_ngrams(r_desc[:180], 3)) if r_desc else 0.0
+        sim_desc = (
+            ngram_jaccard(query_ngrams, get_character_ngrams(r_desc[:180], 3))
+            if (r_desc and desc_matched_tokens == 0 and sim_name <= 0.2)
+            else 0.0
+        )
         sim = max(sim_name, sim_desc)
         if sim > 0.2:
             score += sim * 40.0
