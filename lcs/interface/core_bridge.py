@@ -1216,12 +1216,31 @@ class LCSCoreBridge:
             or (isinstance(host_decision, dict) and host_decision.get("verification_only"))
         )
         has_validation_errors = bool(reasoning_res and getattr(reasoning_res, "validation_errors", None))
-        is_blocked_plan = (not verification_only) and (not steps or not waves or (has_validation_errors and not steps))
+        hd_missing = bool(isinstance(host_decision, dict) and (host_decision.get("missing_capabilities") or []))
+        hd_has_cov_ids = bool(
+            isinstance(host_decision, dict)
+            and any(isinstance(it, dict) and it.get("covers_requirements") for it in (host_decision.get("selected_capabilities") or []))
+        )
+        has_unresolved_gaps = bool(
+            reasoning_res
+            and getattr(reasoning_res, "gaps", None)
+            and not getattr(reasoning_res, "coverage_complete", True)
+            and (not host_decision or hd_missing or hd_has_cov_ids)
+        )
+        is_blocked_plan = (not verification_only) and (
+            not steps or not waves or has_unresolved_gaps or (has_validation_errors and not steps)
+        )
         plan_status = "PLAN_BLOCKED" if is_blocked_plan else "PLAN_READY"
         blocked_reason = None
         if is_blocked_plan:
             errs = list(getattr(reasoning_res, "validation_errors", []) or []) if reasoning_res else []
-            blocked_reason = errs[0] if errs else "No valid executable capabilities or DAG steps resolved for objective."
+            if errs:
+                blocked_reason = errs[0]
+            elif has_unresolved_gaps:
+                gap_texts = [getattr(g, "requirement_text", str(g)) for g in (getattr(reasoning_res, "gaps", None) or [])]
+                blocked_reason = f"Uncovered mandatory requirements / capability gaps: {gap_texts}"
+            else:
+                blocked_reason = "No valid executable capabilities or DAG steps resolved for objective."
 
         distinct_roles = sorted({str(s.get("role")) for s in steps if s.get("role")})
         explicit_ind_rev = (initial_inputs or {}).get("require_independent_review")
@@ -1349,6 +1368,7 @@ class LCSCoreBridge:
 
             explicit_ifaces = (host_decision or {}).get("shared_interfaces") if isinstance(host_decision, dict) else None
             if isinstance(explicit_ifaces, list) and explicit_ifaces:
+                explicit_names = {str(i.get("name")) for i in explicit_ifaces if isinstance(i, dict) and i.get("name")}
                 for iface in explicit_ifaces:
                     if not isinstance(iface, dict) or not iface.get("name") or not iface.get("provider"):
                         raise ValueError(f"Invalid shared_interfaces entry: {iface}")
@@ -1361,6 +1381,9 @@ class LCSCoreBridge:
                         consumer_components=resolved_consumers,
                         validate_components=True,
                     )
+                if "AppIntegrationContract" not in explicit_names and "AppIntegrationContract" in (contract_mgr.contract.get("interfaces") or {}):
+                    contract_mgr.contract["interfaces"].pop("AppIntegrationContract", None)
+                    contract_mgr._save()
             elif len(steps) >= 2:
                 producers = [s["step_id"] for s in steps if s.get("phase_rank", 0) == 0]
                 consumers = [s["step_id"] for s in steps if s.get("phase_rank", 0) > 0]

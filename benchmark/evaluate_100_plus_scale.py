@@ -125,7 +125,11 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     covs: List[float] = []
     latencies: List[float] = []
     false_fulfill = 0
+    planning_false_readiness = 0
+    post_exec_false_fulfillment = 0
+    partial_discovery_with_gap = 0
     failures: List[Dict[str, Any]] = []
+    corrected_failures: List[Dict[str, Any]] = []
 
     for c in cases:
         t0 = time.perf_counter()
@@ -137,13 +141,29 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         exp: Set[str] = c["expected_skills"]
 
         if c["expect_gap"]:
-            # Negative / missing-skill case must not falsely select unrelated skills as fulfilled
+            # Legacy scoring preserved for comparability
             if sel_names & {"rust-cargo-helper", "blockchain-solidity-audit", "rag-eval-auditor"}:
                 false_fulfill += 1
+            # Corrected evidence-based negative-case scoring (no hardcoded skill names)
+            plan_res = ctx.call_me.plan_call_me(c["objective"], workspace_root=ctx.config.workspace_root)
+            if res.coverage_complete or not res.gaps or plan_res.get("status") != "PLAN_BLOCKED":
+                planning_false_readiness += 1
+                if sel_names:
+                    post_exec_false_fulfillment += 1
+                corrected_failures.append({
+                    "id": c["id"],
+                    "category": c["category"],
+                    "type": "planning_false_readiness",
+                    "plan_status": plan_res.get("status"),
+                    "selected": sorted(sel_names),
+                    "gaps": len(res.gaps),
+                })
+            elif sel_names:
+                partial_discovery_with_gap += 1
             precs.append(1.0 if not sel_names else 0.0)
             recs.append(1.0)
             suits.append(1.0 if not (sel_agents & c["forbidden_agents"]) else 0.0)
-            covs.append(1.0)
+            covs.append(1.0 if res.gaps else 0.0)
             continue
 
         tp = len(sel_names & exp)
@@ -161,13 +181,15 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         suits.append(suit)
         covs.append(cov)
         if prec < 1.0 or rec < 1.0 or suit < 1.0:
-            failures.append({
+            item_fail = {
                 "id": c["id"],
                 "category": c["category"],
                 "selected": sorted(sel_names),
                 "expected": sorted(exp),
                 "bad_agents": sorted(bad_ag),
-            })
+            }
+            failures.append(item_fail)
+            corrected_failures.append(item_fail)
 
     n = len(cases)
     return {
@@ -177,10 +199,15 @@ def _eval_split(ctx: LCSContext, cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         "specialist_suitability": round(sum(suits) / n, 4),
         "requirement_coverage": round(sum(covs) / n, 4),
         "false_fulfillment_count": false_fulfill,
+        "planning_false_readiness_count": planning_false_readiness,
+        "post_exec_false_fulfillment_count": post_exec_false_fulfillment,
+        "partial_discovery_with_gap_count": partial_discovery_with_gap,
         "avg_planning_ms": round(sum(latencies) / n, 2),
         "dynamic_specialist_cases": sum(1 for c in cases if not c["expect_gap"]),
         "failure_count": len(failures),
+        "corrected_failure_count": len(corrected_failures),
         "sample_failures": failures[:5],
+        "corrected_sample_failures": corrected_failures[:5],
     }
 
 

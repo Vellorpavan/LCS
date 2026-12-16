@@ -143,7 +143,7 @@ To prevent ambiguity between simulated adapters and real-world execution, LCS ma
 ## Installation & Setup
 
 > [!NOTE]
-> Call Me is **not** published on PyPI or npm. Install from GitHub Releases (`v3.2.0rc7` is the latest published experimental prerelease; `v3.2.0rc8` is the current experimental release candidate) or a source checkout.
+> Call Me is **not** published on PyPI or npm. Install from GitHub Releases (`v3.2.0rc8` is the latest published experimental prerelease; `v3.2.0rc9` is the current local experimental release candidate) or a source checkout.
 
 ### 1. Installation (macOS, Linux & Windows)
 
@@ -152,7 +152,7 @@ To prevent ambiguity between simulated adapters and real-world execution, LCS ma
 python3 -m venv ~/.call-me/venv
 source ~/.call-me/venv/bin/activate
 sha256sum -c SHA256SUMS.txt   # or: shasum -a 256 -c SHA256SUMS.txt
-pip install lcs_core-3.2.0rc8-py3-none-any.whl
+pip install lcs_core-3.2.0rc9-py3-none-any.whl
 lcs --version && call-me --version
 lcs setup --check
 ```
@@ -357,20 +357,20 @@ LCS runs automated CI testing across all supported operating systems and Python 
 
 ---
 
-## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc7` Published / `v3.2.0rc8` Experimental Candidate)
+## Release Status, Security Boundaries & Known Limitations (`v3.2.0rc8` Published / `v3.2.0rc9` Experimental Candidate)
 
 > [!NOTE]
-> **`v3.2.0rc7` is the latest published experimental prerelease** (`acf4d104154b024939f0c0ef9556f51ae2406a6a`); **`v3.2.0rc8` is an experimental release candidate** (`Call Me v3.2.0rc8 — Contextual Intelligence, Scalable Retrieval and Verified Native Orchestration`) adding contextual semantic eligibility and gap recognition, inverted-index hybrid retrieval with content/digest/same-length/lifecycle cache invalidation, and disjoint + frozen unseen benchmark suites. All 9 cryptographically sealed frozen core modules and schemas remain unchanged (`9/9`).
+> **`v3.2.0rc8` is the latest published experimental prerelease** (`ab46c652265b74580f8bb8f9c7fc984c9354a9f6`); **`v3.2.0rc9` is the local experimental release candidate** (`Call Me v3.2.0rc9 — Description-First Intelligence and Name-Independent Capability Discovery`) adding description-first discovery & qualification, full-instruction profile extraction, and generalized requirement decomposition. All 9 cryptographically sealed frozen core modules and schemas remain unchanged (`9/9`).
 
-### What Is Tested vs. Pending & Honest Limitations (`v3.2.0rc8`)
-- **Experimental Prerelease Status**: `v3.2.0rc8` is an experimental release candidate, not a stable `v3.2.0` production certification. Stable `v3.2.0` remains gated on cross-platform PR CI and independent user validation.
+### What Is Tested vs. Pending & Honest Limitations (`v3.2.0rc9`)
+- **Experimental Prerelease Status**: `v3.2.0rc9` is an experimental release candidate, not a stable `v3.2.0` production certification. Stable `v3.2.0` remains gated on cross-platform PR CI and independent user validation.
 - **Larger Benchmark Precision & Coverage Discrepancy**: On the legacy 105-objective regression benchmark (`benchmark/evaluate_100_plus_scale.py`, 1,134-skill global catalog), precision is `86.67%` (below the `90%` target due to global auxiliary skill overlaps such as `agency-search-relevance-engineer` and `postgres-patterns`) and requirement coverage is `88.10%` (down from `97.78%` because secondary clauses with synthetic `(scenario N)` suffixes such as `CLI examples (scenario 2..7)`, `citations (scenario 2..7)`, `JSON storage (scenario 2..8)`, and `README guide (scenario 2..7)` were left unattached to the primary skill rather than missing-expertise gaps). By contrast, `evaluate_disjoint_v2.py` (`32/32`) and `frozen_unseen_v3` (`12/12`) achieve `100%` precision, recall, suitability, and coverage with `0` false fulfillment.
 - **Limited Unseen Evaluation Sample**: `frozen_unseen_v3` comprises 12 freshly authored cases (9 positive, 3 negative) frozen before execution; broader real-world user validation is still pending.
 - **Native Acceptance & Revision Continuity**: The live Antigravity FTS5 acceptance (`req-9e69d08b4eae`) verified `deliverable_verified: true` and `functional_verified: true` (`12/12` tests) in a temporary workspace, while `orchestration_verified` was `false` at `plan_revision=1` (`UNFULFILLED`, CAS `419ac1493432e1e5100917b83fbc253f8132ed2d79b80cb3ae545e78ecf95332`) because step executions were recorded at `plan_revision=0` prior to `reconcile_plan` and not re-recorded at `plan_revision=1`. Prior persistent `v3.2.0` acceptance evidence remains in `~/Desktop/CallMe-v320-Acceptance-v2` (`req-a71c228b03c8`, `ver-ed7ae3837018`).
 - **Host-Reported Execution Provenance**: Native specialist `invocation_id` evidence remains host-reported rather than independently cryptographically attested by the host runtime.
 - **OpenCode & Claude Code Runtime Boundaries**: `opencode v2.4.5` CLI planning (`--host opencode`) is verified, but live `opencode run` native execution could not be executed locally because `~/.config/opencode/opencode.json` has `"provider": {}` (no LLM provider credentials). Claude Code CLI is not installed on this host, so its live native runtime remains untested.
 - **First-Install Indexing Latency**: Cold first-install DB and CAS indexing across ~1,100+ global skills takes ~44–74s (while warm 10k indexed retrieval is `50.84 ms` p50 / `101.55 ms` p95 and warm 10k planning is `103.13 ms` p50 / `196.40 ms` p95).
-- **Independent User Validation Pending**: Independent external user validation on `v3.2.0rc8` is required before any stable `v3.2.0` release.
+- **Independent User Validation Pending**: Independent external user validation on `v3.2.0rc8` / `v3.2.0rc9` is required before any stable `v3.2.0` release.
 - **Historical Evidence & Local Suite Scope**: Historical native composition, concurrency, acquisition, synchronization, and independent-review evidence remains valid within its original scope (`~/Desktop/CallMe-v320-Acceptance-v2`, `~/Desktop/CallMe-RC7-Acceptance`, etc.). Browser-based `inventory_app` tests were excluded from the local regression suite (`pytest --ignore=inventory_app -q`, 694 passed).
 - **Confinement & Acquisition Boundaries**: Call Me enforces application-level path confinement (`os.path.commonpath`, `os.path.islink` / `O_NOFOLLOW`), not OS/kernel sandboxing; `DEFAULT_TRUSTED_OWNERS` governs `TRUSTED_AUTO` only (`ASK` remains default).
 

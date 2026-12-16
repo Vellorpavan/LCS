@@ -135,16 +135,18 @@ class SemanticReasoner:
         if not clean:
             return []
 
-        # 1. Split on explicit sequential or semicolon boundaries
+        # 1. Split on explicit sequential, semicolon, or numbered-list boundaries
         primary_chunks = [
             c.strip()
             for c in re.split(
-                r"\b(?:and\s+then|then|followed\s+by|afterwards|and\s+finally)\b|[;]",
+                r"\b(?:and\s+then|then|followed\s+by|afterwards|and\s+finally)\b|[;]|\n\s*\d+[.)]\s+|\s+(?=\d+[.)]\s+[A-Za-z])",
                 clean,
                 flags=re.IGNORECASE,
             )
             if len(c.strip()) > 2
         ]
+        # Strip leading numbering prefix like "1. " or "2) "
+        primary_chunks = [re.sub(r"^\d+[.)]\s+", "", c).strip() for c in primary_chunks if len(re.sub(r"^\d+[.)]\s+", "", c).strip()) > 2]
 
         clauses: List[str] = []
         for chunk in primary_chunks:
@@ -175,11 +177,17 @@ class SemanticReasoner:
             _distinct_noun_components = {
                 "test", "tests", "pytest", "unittest", "readme", "documentation", "docs",
                 "security", "audit", "ui", "frontend", "backend", "migration", "migrations",
-                "ci", "benchmark", "citations",
+                "ci", "benchmark",
             }
+            def _core_clause_words(text: str) -> List[str]:
+                # Exclude trailing/incidental parenthetical annotations when measuring clause weight,
+                # while keeping meaningful version numbers, identifiers, and quantities intact.
+                stripped = re.sub(r"\([^)]{1,40}\)", " ", text)
+                return [w for w in re.split(r"[^a-z0-9_+#.-]+", stripped.lower()) if w]
+
             merged_comma: List[str] = []
             for cp in comma_parts:
-                cp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", cp.lower()) if w]
+                cp_words = _core_clause_words(cp)
                 has_distinct_file = any(w.startswith(("test_", "spec_")) or w.endswith((".py", ".ts", ".js", ".md")) for w in cp_words)
                 is_non_test_modifier = ("test" in cp_words and any(w in cp_words for w in ("matrices", "matrix", "cases", "fixtures", "data")) and not (set(cp_words) & _action_verbs - {"test"}))
                 if merged_comma and len(cp_words) <= 2 and not has_distinct_file and (is_non_test_modifier or not (set(cp_words) & (_action_verbs | _distinct_noun_components))):
@@ -203,10 +211,10 @@ class SemanticReasoner:
                 if len(with_parts) > 1:
                     kept_parts: List[str] = [with_parts[0]]
                     for wp in with_parts[1:]:
-                        wp_words = [w for w in re.split(r"[^a-z0-9_+#.-]+", wp.lower()) if w]
+                        wp_words = _core_clause_words(wp)
                         if len(wp_words) <= 3 and not (set(wp_words) & (_action_verbs | _distinct_noun_components)):
                             kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
-                        elif len(_extract_keywords(wp)) >= 1:
+                        elif len(_extract_keywords(re.sub(r"\([^)]{1,40}\)", " ", wp))) >= 1 and (set(wp_words) & (_action_verbs | _distinct_noun_components)):
                             kept_parts.append(wp)
                         else:
                             kept_parts[-1] = f"{kept_parts[-1]} with {wp}"
@@ -588,17 +596,19 @@ class SemanticReasoner:
         "horror", "paper", "academic", "citation", "arxiv", "manuscript",
         "clinical", "patient", "hipaa", "emr", "ehr", "fhir", "dicom",
         "ios", "swiftui", "android", "kotlin", "flutter", "terraform", "kubernetes",
-        "vercel", "supabase", "netlify", "firebase", "scraper", "scraping", "crawler",
+        "vercel", "supabase", "netlify", "firebase", "cloudflare", "scraper", "scraping", "crawler",
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
+        "elasticsearch", "opensearch", "aeo", "geo",
         "golang", "rust", "csharp", "dotnet", "ruby", "rails", "php", "laravel", "perl",
         "java", "maven", "gradle", "spring", "quarkus", "kotlin", "scala", "django",
-        "marketing", "campaign", "copywriter", "copywriting",
+        "marketing", "campaign", "copywriter", "copywriting", "seo",
         "multiplatform", "kmp", "rea",
         "rag", "ragas", "embedding", "embeddings", "chunking", "vector", "blockchain",
         "gaussdb", "mysql", "mongodb", "clickhouse", "dynamodb", "cassandra",
     }
     _PLATFORM_SPECIALIZATION_MARKERS: Set[str] = {
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
+        "elasticsearch", "opensearch",
         "blender", "godot", "unreal", "unity", "swiftui", "kubernetes",
     }
 
@@ -621,12 +631,24 @@ class SemanticReasoner:
         c_desc = (description or "").strip().lower()
         c_inst = (instructions or "").strip().lower()
 
-        # Extract frontmatter description + first heading/summary from instructions
+        # Extract frontmatter description + full structured instruction summary when qualifying
         fm_desc = ""
-        m_fm = re.search(r"description:\s*(.+)", c_inst[:600])
+        m_fm = re.search(r"description:\s*(.+)", c_inst[:800])
         if m_fm:
-            fm_desc = m_fm.group(1).strip()
-        purpose_text = " ".join(p for p in [c_desc[:350], fm_desc[:300], c_inst[:250]] if p)
+            fm_desc = m_fm.group(1).strip().strip("\"'")
+        desc_only_text = " ".join(p for p in [c_desc[:500], fm_desc[:400]] if p).strip()
+        inst_body = re.sub(r"^---.*?---\s*", "", c_inst, count=1, flags=re.DOTALL).strip()
+        if len(desc_only_text) >= 25:
+            # Include description + full instruction headings/workflow summary for complete qualification
+            inst_headings = " ".join(
+                ln.strip().lstrip("#*- ").strip()
+                for ln in inst_body.splitlines()
+                if ln.strip().startswith("#") or re.match(r"^\d+\.\s+", ln.strip())
+            )
+            purpose_text = " ".join(p for p in [desc_only_text, c_inst[:400], inst_headings[:1200]] if p).strip()
+        else:
+            # Missing or sparse description: inspect full instructions body
+            purpose_text = " ".join(p for p in [desc_only_text, inst_body[:4000]] if p).strip()
 
         # Meaningful subject tokens from requirement & objective (excluding generic filler)
         raw_req_toks = [
@@ -646,7 +668,7 @@ class SemanticReasoner:
             for syn in TECHNICAL_SYNONYMS.get(t, []):
                 req_vocab.add(syn.lower())
 
-        # Name anchor tokens (non-generic parts of candidate name)
+        # Name anchor tokens (supporting signal, never mandatory)
         name_parts = [p for p in re.split(r"[-_:\s]+", c_name) if len(p) >= 2]
         anchors = [p for p in name_parts if p not in cls._ELIGIBILITY_GENERIC_NAME_PARTS]
         matched_anchors = [
@@ -657,9 +679,52 @@ class SemanticReasoner:
             )
         ]
 
-        # Contradictory domain check: candidate declares specialized domain markers absent from objective
+        # Precompute description-only tokens & genuine synonyms (do NOT treat related concepts
+        # like chart/diagram/visualization or database/sql/schema/migration as interchangeable in qualification)
+        _GENUINE_QUALIFICATION_SYNONYMS: Tuple[Tuple[str, ...], ...] = (
+            ("video", "videos", "motion", "animation", "animated", "animate", "mp4", "storyboard"),
+            ("documentation", "docs", "readme", "runbook", "manual"),
+        )
+        _concept_map: Dict[str, Set[str]] = {}
+        for _grp in _GENUINE_QUALIFICATION_SYNONYMS:
+            _gset = set(_grp)
+            for _t in _grp:
+                _concept_map[_t] = _gset - {_t}
+
+        desc_toks: Set[str] = {
+            re.sub(r"\.(?:md|py|ts|tsx|js|json|yaml|yml|html|css|sh)$", "", t)
+            for t in re.split(r"[^a-z0-9_+#.-]+", desc_only_text)
+            if len(t) >= 2 and t not in STOPWORDS and t not in cls._ELIGIBILITY_GENERIC_WORDS
+        }
+        for dt in list(desc_toks):
+            desc_toks |= stem_token(dt)
+            desc_toks |= _concept_map.get(dt, set())
+
+        desc_purpose_hits = [
+            rt for rt in req_subject
+            if rt in desc_toks
+            or bool(stem_token(rt) & desc_toks)
+            or bool(_concept_map.get(rt, set()) & desc_toks)
+            or any(
+                len(rt) >= 5 and len(dt) >= 5 and (rt.startswith(dt) or dt.startswith(rt))
+                for dt in desc_toks
+            )
+        ]
+        # Effective distinctive subject coverage in description (require majority coverage, not 2/7 partial hits)
+        desc_substantial = len([w for w in re.split(r"[^a-z0-9_]+", desc_only_text) if len(w) >= 3 and w not in STOPWORDS]) >= 4
+        req_subj_count = len(set(req_subject))
+        strong_desc_alignment = bool(req_subject) and (
+            len(set(desc_purpose_hits)) >= req_subj_count
+            or (len(set(desc_purpose_hits)) >= max(2, (req_subj_count + 1) // 2))
+        )
+
+        # Contradictory domain check: inspect description/purpose markers; do not let name alone
+        # exclude a skill whose description strongly aligns without contradictory domain markers.
         full_obj_words = set(re.split(r"[^a-z0-9_+#.-]+", (objective + " " + requirement_text).lower()))
+        desc_words_raw = set(re.split(r"[^a-z0-9_+#.-]+", desc_only_text))
         purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", (c_name + " " + purpose_text)))
+        desc_domain_markers = desc_words_raw & cls._CONTRADICTORY_DOMAIN_MARKERS
+        unmatched_desc_markers = [dm for dm in desc_domain_markers if dm not in full_obj_words]
         cand_domain_markers = purpose_words & cls._CONTRADICTORY_DOMAIN_MARKERS
         unmatched_domain_markers = [dm for dm in cand_domain_markers if dm not in full_obj_words]
         cand_platform_markers = purpose_words & cls._PLATFORM_SPECIALIZATION_MARKERS
@@ -667,7 +732,12 @@ class SemanticReasoner:
         # Language-prefix mismatch guard (e.g. 'go-test' when neither 'go' nor 'golang' is in objective)
         lang_prefix_mismatch = ("go" in name_parts and "go" not in full_obj_words and "golang" not in full_obj_words)
         name_domain_mismatch = bool((set(name_parts) & cls._CONTRADICTORY_DOMAIN_MARKERS) - full_obj_words)
-        if platform_mismatch or lang_prefix_mismatch or name_domain_mismatch or (unmatched_domain_markers and not matched_anchors):
+        if (
+            platform_mismatch
+            or lang_prefix_mismatch
+            or (name_domain_mismatch and not (strong_desc_alignment and not unmatched_desc_markers))
+            or (unmatched_domain_markers and not matched_anchors and not (strong_desc_alignment and not unmatched_desc_markers))
+        ):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
@@ -768,7 +838,7 @@ class SemanticReasoner:
                     relevance_score=0.0,
                 )
 
-        # Purpose token overlap (excluding generic adjectives/verbs)
+        # Purpose token overlap (including tight concept equivalence, excluding generic filler)
         purpose_toks = {
             re.sub(r"\.(?:md|py|ts|tsx|js|json|yaml|yml|html|css|sh)$", "", t)
             for t in re.split(r"[^a-z0-9_+#.-]+", purpose_text)
@@ -776,13 +846,28 @@ class SemanticReasoner:
         }
         for pt in list(purpose_toks):
             purpose_toks |= stem_token(pt)
+            purpose_toks |= _concept_map.get(pt, set())
         purpose_hits = [
             rt for rt in req_subject
-            if rt in purpose_toks or bool(stem_token(rt) & purpose_toks) or any(
+            if rt in purpose_toks
+            or bool(stem_token(rt) & purpose_toks)
+            or bool(_concept_map.get(rt, set()) & purpose_toks)
+            or any(
                 len(rt) >= 5 and len(pt) >= 5 and (rt.startswith(pt) or pt.startswith(rt))
                 for pt in purpose_toks
             )
         ]
+
+        # Reject misleading skill names whose substantial description has zero alignment with the requirement
+        if desc_substantial and not desc_purpose_hits:
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="misleading_name_irrelevant_description",
+                deliverable_role="none",
+                contradiction_reason=f"Description for '{c_name}' does not support '{requirement_text}'",
+                relevance_score=0.0,
+            )
 
         # General distinctive-subject grounding guard:
         # When a requirement specifies >= 4 distinctive subject/stack tokens (excluding generic verbs),
@@ -805,11 +890,13 @@ class SemanticReasoner:
                 )
 
         # Multi-anchor compound name guard: e.g. genre-open-world-sandbox ("world" alone != "hello world")
+        # Never reject when description strongly aligns without contradictory description markers.
         full_subj_covered = bool(req_subject) and len(set(purpose_hits)) >= len(set(req_subject))
-        if len(anchors) >= 2 and len(matched_anchors) <= 1 and not (full_subj_covered and not unmatched_domain_markers):
+        req_min_hits = max(2, (req_subj_count + 1) // 2) if req_subj_count else 2
+        if len(anchors) >= 2 and len(matched_anchors) <= 1 and not (full_subj_covered and not unmatched_desc_markers) and not (strong_desc_alignment and not unmatched_desc_markers):
             unmatched_anchors = [a for a in anchors if a not in matched_anchors]
-            if unmatched_domain_markers or (len(matched_anchors) == 0 and len(purpose_hits) < 2) or (
-                len(matched_anchors) == 1 and len(unmatched_anchors) >= 2 and len(purpose_hits) < 2
+            if unmatched_domain_markers or (len(matched_anchors) == 0 and len(set(purpose_hits)) < req_min_hits) or (
+                len(matched_anchors) == 1 and len(unmatched_anchors) >= 2 and len(set(purpose_hits)) < req_min_hits
             ):
                 return EligibilityVerdict(
                     eligible=False,
@@ -820,25 +907,25 @@ class SemanticReasoner:
                     relevance_score=0.0,
                 )
 
-        # Minimum requirement-to-capability relationship bar
+        # Minimum requirement-to-capability relationship bar (description/instruction alignment required)
         min_purpose_hits = 1 if len(req_subject) <= 1 else 2
-        if not matched_anchors and len(purpose_hits) < min_purpose_hits:
+        if len(purpose_hits) < min_purpose_hits and not (matched_anchors and len(purpose_hits) >= 1):
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
                 purpose_alignment="insufficient_alignment",
                 deliverable_role="none",
-                contradiction_reason=f"No meaningful anchor or purpose alignment for '{requirement_text}'",
+                contradiction_reason=f"No meaningful description or purpose alignment for '{requirement_text}'",
                 relevance_score=0.0,
             )
 
-        score = len(matched_anchors) * 35.0 + len(set(purpose_hits)) * 20.0
+        score = len(set(purpose_hits)) * 30.0 + len(set(desc_purpose_hits)) * 10.0 + len(matched_anchors) * 15.0
         if req_subject and len(set(purpose_hits)) >= len(set(req_subject)):
             score += 25.0
         return EligibilityVerdict(
             eligible=True,
             matched_requirement=requirement_text,
-            purpose_alignment=f"anchors={matched_anchors}, purpose_hits={sorted(set(purpose_hits))}",
+            purpose_alignment=f"desc_hits={sorted(set(desc_purpose_hits))}, purpose_hits={sorted(set(purpose_hits))}, anchors={matched_anchors}",
             deliverable_role=c_name,
             contradiction_reason=None,
             relevance_score=round(score, 2),
@@ -1347,6 +1434,30 @@ class SemanticReasoner:
                         suggested_discovery_urn=discovery_urn,
                     )
                 )
+            else:
+                req_spec_markers = {
+                    w for w in re.split(r"[^a-z0-9_+#.-]+", req.text.lower())
+                    if w in cls._CONTRADICTORY_DOMAIN_MARKERS
+                }
+                if req_spec_markers:
+                    req_sel_urns = {s.urn for s in selected_by_urn.values() if req.id in s.covers_requirements}
+                    covered_spec = set()
+                    for rec_sel in all_records:
+                        if getattr(rec_sel, "urn", None) in req_sel_urns:
+                            sel_blob = f"{getattr(rec_sel, 'name', '')} {getattr(rec_sel, 'description', '') or ''} {(getattr(rec_sel, 'raw_content', '') or '')[:1500]}".lower()
+                            sel_words = set(re.split(r"[^a-z0-9_+#.-]+", sel_blob))
+                            covered_spec |= (req_spec_markers & sel_words)
+                    uncovered_spec = sorted(req_spec_markers - covered_spec)
+                    if uncovered_spec:
+                        gaps.append(
+                            CapabilityGap(
+                                requirement_id=req.id,
+                                requirement_text=req.text,
+                                reason=f"Partial coverage only: missing capability for specialized domain(s) {uncovered_spec}",
+                                discovery_query=" ".join(uncovered_spec) + " " + req.text,
+                                suggested_discovery_urn=discovery_urn,
+                            )
+                        )
 
         # Confidence-aware fallback: preserve top-3 strong whole-objective retrieval hits only when gaps remain or nothing selected
         obj_wants_testing = any(w in objective.lower() for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
@@ -1487,6 +1598,9 @@ class SemanticReasoner:
             action_verbs = ("research", "compare", "analyze", "analyse", "evaluate", "summarize", "investigate", "explain", "document", "review", "audit")
             remaining_gaps = []
             for g in gaps:
+                if str(g.reason or "").startswith("Partial coverage only:"):
+                    remaining_gaps.append(g)
+                    continue
                 g_words = {w for w in re.split(r"[^a-z0-9]+", g.requirement_text.lower()) if len(w) >= 3 and w not in STOPWORDS}
                 g_verbs = g_words & set(action_verbs)
                 g_subj = g_words - cls._ELIGIBILITY_GENERIC_WORDS

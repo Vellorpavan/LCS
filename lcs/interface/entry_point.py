@@ -696,13 +696,21 @@ class CallMeInterface:
                         continue
                     if d.get("run_id") and d.get("run_id") != run_id:
                         continue
-                    if d.get("ack_provenance") in ("coordinator_post_completion", "delivery_only"):
+                    d_rev = d.get("plan_revision")
+                    if d_rev is not None and d_rev != p_rev_eval:
                         continue
-                    if d.get("delivery_state") == "DELIVERED":
+                    if d.get("ack_provenance") != "specialist_invocation":
+                        continue
+                    if str(d.get("caller_role") or "").strip().lower() in ("coordinator", "orchestrator", "host"):
+                        continue
+                    if d.get("delivery_state") != "CONSUMED":
                         continue
                     if d_inv and recorded_inv_to_role.get(d_inv) != d_role:
                         continue
                     if not d_inv:
+                        continue
+                    consumed_inv = str(d.get("consumed_by_invocation_id") or "").strip()
+                    if not consumed_inv or consumed_inv != d_inv:
                         continue
                     delivered_pairs.add((d_cid, d_role))
 
