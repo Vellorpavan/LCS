@@ -325,14 +325,24 @@ class HybridSemanticRetriever:
         idx_map: Dict[str, Set[int]] = defaultdict(set)
         ws_indices: Set[int] = set()
         for i, rec in enumerate(inventory_records):
-            if getattr(getattr(rec, "provenance", None), "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL"):
+            prov = getattr(rec, "provenance", None)
+            if prov is not None and getattr(prov, "precedence_tier", "") in ("WORKSPACE", "WORKSPACE_LOCAL"):
                 ws_indices.add(i)
-            text_blob = (
-                f"{getattr(rec, 'name', '')} {getattr(rec, 'display_name', '')} "
-                f"{getattr(rec, 'description', '') or ''} "
-                f"{' '.join(str(t) for t in (getattr(rec, 'tags', None) or []))} "
-                f"{(getattr(rec, 'raw_content', '') or '')[:1500]}"
-            ).lower().translate(_NON_ALNUM_TRANS)
+            r_n = getattr(rec, "name", "")
+            r_dn = getattr(rec, "display_name", "")
+            r_ds = getattr(rec, "description", "") or ""
+            r_tg = getattr(rec, "tags", None)
+            r_rc = getattr(rec, "raw_content", "") or ""
+            parts = [r_n]
+            if r_dn and r_dn != r_n:
+                parts.append(r_dn)
+            if r_ds:
+                parts.append(r_ds)
+            if r_tg:
+                parts.extend(str(t) for t in r_tg)
+            if r_rc:
+                parts.append(r_rc[:1500])
+            text_blob = " ".join(parts).lower().translate(_NON_ALNUM_TRANS)
             for tok in set(text_blob.split()):
                 if len(tok) >= 2:
                     idx_map[tok].add(i)
@@ -427,7 +437,7 @@ class HybridSemanticRetriever:
                 token_matched = True
 
             # Tag match
-            if any(any(v == tag or v in tag for tag in r_tags) for v in variants):
+            if r_tags and any(any(v == tag or v in tag for tag in r_tags) for v in variants):
                 score += 18.0
                 token_matched = True
 
