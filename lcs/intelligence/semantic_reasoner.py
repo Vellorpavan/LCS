@@ -734,7 +734,7 @@ class SemanticReasoner:
         name_domain_mismatch = bool((set(name_parts) & cls._CONTRADICTORY_DOMAIN_MARKERS) - full_obj_words)
         if (
             platform_mismatch
-            or (lang_prefix_mismatch and not strong_desc_alignment)
+            or lang_prefix_mismatch
             or (name_domain_mismatch and not (strong_desc_alignment and not unmatched_desc_markers))
             or (unmatched_domain_markers and not matched_anchors and not (strong_desc_alignment and not unmatched_desc_markers))
         ):
