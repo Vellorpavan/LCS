@@ -510,6 +510,7 @@ class SemanticReasoner:
         _generic_overlap_stop = cls._ELIGIBILITY_GENERIC_WORDS | {
             "review", "reviewer", "evaluation", "evaluate", "evidence", "pipeline",
             "audit", "check", "quality", "coverage", "analysis", "analyze", "best", "practices",
+            "web", "website", "native", "platform", "platforms",
         }
 
         best_agent = None
@@ -549,6 +550,18 @@ class SemanticReasoner:
                 if not (name_contradictory & req_toks_ctx):
                     continue
                 if "rust" in name_contradictory and not any(a in f"{req_lower} {skill_ctx_lower}" for a in ("cargo", "rustc", "crate", "clippy", "cargo.toml")):
+                    continue
+
+            m_name_anchors = [
+                t for t in m_name_tokens
+                if len(t) >= 2 and t not in _role_suffixes and t not in _generic_overlap_stop
+            ]
+            if m_name_anchors:
+                _anchor_supported = any(
+                    a in q_exp or a in skill_ctx_lower or any(s in q_exp for s in TECHNICAL_SYNONYMS.get(a, []))
+                    for a in m_name_anchors
+                )
+                if not _anchor_supported:
                     continue
 
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())

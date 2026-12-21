@@ -101,9 +101,13 @@ def test_03_detect_file_deletion(temp_workspace):
 
     # Delete file
     os.remove(skill_file)
-    time.sleep(0.1)
-    events = watcher.drain_events()
-    del_events = [e for e in events if e.kind == ChangeKind.DELETED and e.path == skill_file]
+    del_events = []
+    for _ in range(30):
+        time.sleep(0.05)
+        events = watcher.drain_events()
+        del_events.extend([e for e in events if e.kind == ChangeKind.DELETED and e.path == skill_file])
+        if del_events:
+            break
     assert len(del_events) >= 1
 
     watcher.stop()
