@@ -634,8 +634,8 @@ def test_generate_discovery_queries_prioritizes_domain_terms_over_action_verbs()
     from lcs.intelligence.find_skills_provider import generate_discovery_queries
 
     qs = generate_discovery_queries("Configure Terraform AWS EKS cluster ingress module")
-    assert qs[0] == "terraform aws eks"
-    assert qs[1] == "terraform aws"
+    assert qs[0] == "terraform aws eks ingress"
+    assert qs[1] == "terraform aws eks"
     assert qs[2] == "terraform"
     assert all("configure" not in q for q in qs)
 

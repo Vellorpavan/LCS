@@ -616,6 +616,32 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
         )
         self.assertTrue(v_inst_ok.eligible)
 
+    def test_15_single_partial_token_match_cannot_report_complete_coverage(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "mech-sim",
+            "Build an interactive 3D simulator of a real machine or mechanism (engine, pump, gearbox) as one offline HTML page.",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            res = SemanticReasoner.reason_locally(
+                "Create a folder in this project folder the name as 3-D and you can build a 3-D shopping website",
+                ctx.inventory,
+                active_host="antigravity",
+            )
+            self.assertFalse(res.coverage_complete, res)
+            self.assertTrue(len(res.gaps) >= 1, res)
+            self.assertTrue(
+                any(
+                    "partial coverage" in g.reason.lower()
+                    or "no installed capability satisfies" in g.reason.lower()
+                    for g in res.gaps
+                ),
+                res.gaps,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

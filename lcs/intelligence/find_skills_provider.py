@@ -270,6 +270,7 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         "add", "make", "use", "fix", "update", "deploy", "run", "install",
         "help", "manage", "enable", "handle", "generate", "develop", "design",
         "check", "verify", "test", "ensure", "support", "author", "module",
+        "cluster",
     }
     cleaned_req = re.sub(r"^\s*/?call-me\b[:\s]*", "", requirement_text or "", flags=re.IGNORECASE)
     cleaned_obj = re.sub(r"^\s*/?call-me\b[:\s]*", "", objective or "", flags=re.IGNORECASE)
@@ -291,9 +292,11 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         core = [t for t in obj_tokens if t not in _generic_action_verbs] or obj_tokens
 
     queries: List[str] = []
+    if len(core) >= 4:
+        queries.append(" ".join(core[:4]))
     if len(core) >= 3:
         queries.append(" ".join(core[:3]))
-    if len(core) >= 2:
+    elif len(core) >= 2:
         queries.append(" ".join(core[:2]))
     if core:
         queries.append(core[0])

@@ -1479,7 +1479,7 @@ class SemanticReasoner:
                 if req_covered:
                     uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
                     newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
-                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations"}
+                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations", "shopping", "ecommerce", "storefront", "website", "frontend", "backend", "api", "database"}
                     covers_new_intent = bool(set(newly_covered) & _intent_toks) and (m_dom not in covered_domains_for_req)
                     if m_dom in covered_domains_for_req:
                         continue
@@ -1550,6 +1550,21 @@ class SemanticReasoner:
                                 requirement_text=req.text,
                                 reason=f"Partial coverage only: missing capability for specialized domain(s) {uncovered_spec}",
                                 discovery_query=" ".join(uncovered_spec) + " " + req.text,
+                                suggested_discovery_urn=discovery_urn,
+                            )
+                        )
+                elif len(req_subj_tokens) >= 3:
+                    # General partial-coverage guard: a single skill covering <50% of a multi-part
+                    # requirement's distinctive tokens (e.g. 1/3) must not report complete coverage.
+                    uncovered_subj = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
+                    cov_ratio = (len(req_subj_tokens) - len(uncovered_subj)) / len(req_subj_tokens)
+                    if cov_ratio < 0.5 and uncovered_subj:
+                        gaps.append(
+                            CapabilityGap(
+                                requirement_id=req.id,
+                                requirement_text=req.text,
+                                reason=f"Partial coverage only ({len(req_subj_tokens) - len(uncovered_subj)}/{len(req_subj_tokens)} requirement tokens covered): missing {uncovered_subj}",
+                                discovery_query=" ".join(uncovered_subj) + " " + req.text,
                                 suggested_discovery_urn=discovery_urn,
                             )
                         )
