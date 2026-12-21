@@ -25,6 +25,7 @@ from ..inventory.hybrid_retrieval import (
     STOPWORDS,
     TECH_SHORT_TOKENS,
     TECHNICAL_SYNONYMS,
+    normalize_tech_hyphens,
     stem_token,
 )
 from ..inventory.models import ResourceType
@@ -108,7 +109,8 @@ class SemanticReasoningResult:
 
 
 def _extract_keywords(text: str) -> List[str]:
-    tokens = re.split(r"[^a-zA-Z0-9_\-]+", text.lower())
+    norm_text = normalize_tech_hyphens(text.lower())
+    tokens = re.split(r"[^a-zA-Z0-9_\-]+", norm_text)
     out = []
     for t in tokens:
         if not t:
@@ -589,6 +591,8 @@ class SemanticReasoner:
         "patterns", "service", "module", "system", "app", "application", "workflow",
         "pipeline", "tool", "tools", "plugin", "builder", "writer", "author",
         "synthesizer", "analyzer", "review", "audit", "best", "practices",
+        "agency", "developer", "engineer", "specialist", "architect", "designer",
+        "expert", "consultant", "lead", "senior",
     }
     _CONTRADICTORY_DOMAIN_MARKERS: Set[str] = {
         "blender", "3d", "mesh", "sculpt", "retopology", "lookdev", "rigging",
@@ -684,6 +688,9 @@ class SemanticReasoner:
         _GENUINE_QUALIFICATION_SYNONYMS: Tuple[Tuple[str, ...], ...] = (
             ("video", "videos", "motion", "animation", "animated", "animate", "mp4", "storyboard"),
             ("documentation", "docs", "readme", "runbook", "manual"),
+            ("3d", "three-dimensional", "webgl", "threejs"),
+            ("website", "websites", "webapp", "webpage", "web", "frontend"),
+            ("shopping", "ecommerce", "storefront", "store"),
         )
         _concept_map: Dict[str, Set[str]] = {}
         for _grp in _GENUINE_QUALIFICATION_SYNONYMS:
@@ -720,9 +727,38 @@ class SemanticReasoner:
 
         # Contradictory domain check: inspect description/purpose markers; do not let name alone
         # exclude a skill whose description strongly aligns without contradictory domain markers.
-        full_obj_words = set(re.split(r"[^a-z0-9_+#.-]+", (objective + " " + requirement_text).lower()))
-        desc_words_raw = set(re.split(r"[^a-z0-9_+#.-]+", desc_only_text))
-        purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", (c_name + " " + purpose_text)))
+        full_obj_norm = normalize_tech_hyphens((objective + " " + requirement_text).lower())
+        full_obj_words = set(re.split(r"[^a-z0-9_+#.-]+", full_obj_norm))
+        # Reject transformation/repurposing skills whose primary output modality is unrequested
+        # (e.g., "Turn a project website into a launch video" when the objective asks to build a website).
+        _m_transform = re.search(
+            r"\b(?:turn|convert|transform)\b.{0,90}\binto\s+(?:a|an)\s+(?:[a-z0-9,-]+\s+){0,4}(video|reel|trailer|gif|pdf|presentation|carousel|podcast|audiobook)\b",
+            desc_only_text,
+        )
+        if _m_transform:
+            _target_mod = _m_transform.group(1)
+            _mod_family = {
+                "video": {"video", "videos", "reel", "reels", "trailer", "mp4", "promo", "filmmaking", "hyperframes"},
+                "reel": {"reel", "reels", "video", "videos", "mp4"},
+                "trailer": {"trailer", "video", "videos", "mp4"},
+                "gif": {"gif", "gifs", "animation", "animated"},
+                "pdf": {"pdf", "pdfs", "ebook"},
+                "presentation": {"presentation", "slides", "deck", "pitch", "keynote"},
+                "carousel": {"carousel", "carousels", "tiktok", "instagram"},
+                "podcast": {"podcast", "audio", "episode"},
+                "audiobook": {"audiobook", "audio", "narration"},
+            }.get(_target_mod, {_target_mod})
+            if not (_mod_family & full_obj_words):
+                return EligibilityVerdict(
+                    eligible=False,
+                    matched_requirement=requirement_text,
+                    purpose_alignment="output_modality_mismatch",
+                    deliverable_role="none",
+                    contradiction_reason=f"Capability transforms input into unrequested output modality '{_target_mod}'.",
+                    relevance_score=0.0,
+                )
+        desc_words_raw = set(re.split(r"[^a-z0-9_+#.-]+", normalize_tech_hyphens(desc_only_text)))
+        purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", normalize_tech_hyphens(c_name + " " + purpose_text)))
         desc_domain_markers = desc_words_raw & cls._CONTRADICTORY_DOMAIN_MARKERS
         unmatched_desc_markers = [dm for dm in desc_domain_markers if dm not in full_obj_words]
         cand_domain_markers = purpose_words & cls._CONTRADICTORY_DOMAIN_MARKERS

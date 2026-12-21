@@ -961,6 +961,7 @@ class CallMeInterface:
         revised_verification_commands: Optional[List[str]] = None,
         justification: str = "",
         shared_interfaces: Optional[List[Dict[str, Any]]] = None,
+        replacement_steps: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Controlled plan reconciliation delegating to CoreBridge.reconcile_plan."""
         return self.bridge.reconcile_plan(
@@ -970,6 +971,7 @@ class CallMeInterface:
             revised_verification_commands=revised_verification_commands,
             justification=justification,
             shared_interfaces=shared_interfaces,
+            replacement_steps=replacement_steps,
         )
 
     def record_step_execution(

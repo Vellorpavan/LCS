@@ -450,6 +450,121 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             )
             self.assertFalse(ver["sync_verified"], f"Omitted caller_role must not pass sync_verified: {ver}")
 
+    def test_12_hyphenated_terms_and_output_modality_mismatch(self) -> None:
+        ws = self._mk_ws()
+        # Misleading repurposing skills whose descriptions share 'project'/'website'/'documentation'
+        _write_skill(
+            ws, "promo-clip",
+            "Turn the current project website into a short, shareable launch video using motion graphics.",
+            "## Workflow\n1. Storyboard\n2. Render video\n",
+        )
+        _write_skill(
+            ws, "docs-to-pod",
+            "Convert technical documentation into a narrated podcast episode for listeners.",
+        )
+        # Genuinely relevant skills with compound role-prefixed names
+        _write_skill(
+            ws, "agency-3d-scene-developer",
+            "Web 3D visualization specialist who creates immersive 3D scenes and interactive web experiences.",
+        )
+        _write_skill(
+            ws, "agency-frontend-developer",
+            "Expert frontend developer specializing in modern web technologies and responsive UI implementation.",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            # Case A: Hyphenated 3-D shopping website rejects promo-clip, selects 3D + frontend skills
+            res_web = SemanticReasoner.reason_locally(
+                "Create a folder in this project folder the name as 3-D and you can build a 3-D shopping website",
+                ctx.inventory,
+                active_host="antigravity",
+            )
+            sel_web = {s.name for s in res_web.selections}
+            self.assertNotIn("promo-clip", sel_web, sel_web)
+            self.assertIn("agency-3d-scene-developer", sel_web, sel_web)
+
+            # Case B: Asking for a launch video DOES allow promo-clip
+            v_vid = SemanticReasoner.assess_semantic_eligibility(
+                "promo-clip",
+                "Turn the current project website into a short, shareable launch video using motion graphics.",
+                "",
+                "Make a launch video for this project website",
+                "Make a launch video for this project website",
+            )
+            self.assertTrue(v_vid.eligible, v_vid)
+
+            # Case C: Unrelated cross-domain modality mismatch (docs -> podcast rejected for writing docs)
+            v_pod = SemanticReasoner.assess_semantic_eligibility(
+                "docs-to-pod",
+                "Convert technical documentation into a narrated podcast episode for listeners.",
+                "",
+                "Write technical documentation for the API",
+                "Write technical documentation for the API",
+            )
+            self.assertFalse(v_pod.eligible, v_pod)
+            self.assertEqual(v_pod.purpose_alignment, "output_modality_mismatch")
+
+    def test_13_adaptive_reconcile_replaces_obsolete_workflow_obligations(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws, "agency-3d-scene-developer",
+            "Web 3D visualization specialist who creates immersive 3D scenes and interactive web experiences.",
+        )
+        _write_skill(
+            ws, "promo-clip",
+            "Turn the current project website into a short, shareable launch video.",
+            "## Workflow\nStep 1: Storyboard\nStep 2: Render video\n",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Build a 3-D website",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["agency-3d-scene-developer"].urn, "step_id": "step-1-old", "role": "scene-dev"},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            # Reconcile replacing the step and clearing obsolete workflow obligations
+            rec = ctx.call_me.reconcile_plan(
+                run_id=run_id,
+                workspace_root=ws,
+                revised_deliverables=["index.html"],
+                replacement_steps=[
+                    {
+                        "step_id": "step-1-3d-web",
+                        "capability_urn": by_name["agency-3d-scene-developer"].urn,
+                        "role": "frontend-3d-developer",
+                        "required_workflow_steps": [],
+                    }
+                ],
+                justification="Replaced preliminary assignment with qualified 3D web step",
+            )
+            self.assertEqual(rec["status"], "RECONCILED", rec)
+            self.assertEqual(len(rec["superseded_steps"]), 1)
+            self.assertEqual(rec["superseded_steps"][0]["step_id"], "step-1-old")
+            self.assertIn("step-1-old", rec["invalidated_steps"])
+
+            # Reject ineligible replacement capability (output_modality_mismatch)
+            bad = ctx.call_me.reconcile_plan(
+                run_id=run_id,
+                workspace_root=ws,
+                replacement_steps=[
+                    {"capability_urn": by_name["promo-clip"].urn, "role": "video-maker"}
+                ],
+                justification="Attempt invalid replacement",
+            )
+            self.assertEqual(bad["status"], "RECONCILIATION_REJECTED", bad)
+
 
 if __name__ == "__main__":
     unittest.main()

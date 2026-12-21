@@ -138,6 +138,9 @@ _CONCEPT_SYNONYM_GROUPS: Tuple[Tuple[str, ...], ...] = (
     ("chart", "charts", "graph", "plot", "visualization", "visualize", "diagram"),
     ("documentation", "docs", "readme", "runbook", "manual"),
     ("database", "sql", "schema", "migration", "migrations", "ddl"),
+    ("3d", "three-dimensional", "webgl", "threejs"),
+    ("website", "websites", "webapp", "webpage", "frontend"),
+    ("shopping", "ecommerce", "storefront", "store"),
 )
 
 for _grp in _CONCEPT_SYNONYM_GROUPS:
@@ -167,7 +170,7 @@ TECHNICAL_PHRASES: Dict[str, List[str]] = {
 }
 
 TECH_SHORT_TOKENS: Set[str] = {
-    "go", "c", "r", "js", "ts", "ci", "cd", "ui", "ux", "qa", "db", "ai", "pr"
+    "go", "c", "r", "js", "ts", "ci", "cd", "ui", "ux", "qa", "db", "ai", "pr", "3d", "2d"
 }
 
 _NON_ALNUM_TRANS = str.maketrans({c: " " for c in "!@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~"})
@@ -181,8 +184,30 @@ STOPWORDS = {
     "few", "more", "most", "other", "some", "such", "no", "nor", "not",
     "only", "own", "same", "so", "than", "too", "very", "can", "will",
     "just", "should", "now", "create", "make", "build", "write", "implement",
-    "setup", "set", "use", "using", "using", "perform", "run", "generate"
+    "setup", "set", "use", "using", "perform", "run", "generate",
+    "this", "that", "these", "those", "you", "your", "our", "my", "me",
+    "name", "folder", "directory", "current", "into", "about", "like",
+    "want", "need", "help", "please",
 }
+
+_HYPHEN_TECH_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b([234])-([dD])\b"), r"\1\2"),
+    (re.compile(r"\be-commerce\b", re.IGNORECASE), "ecommerce"),
+    (re.compile(r"\bfront-end\b", re.IGNORECASE), "frontend"),
+    (re.compile(r"\bback-end\b", re.IGNORECASE), "backend"),
+    (re.compile(r"\bfull-stack\b", re.IGNORECASE), "fullstack"),
+    (re.compile(r"\breal-time\b", re.IGNORECASE), "realtime"),
+    (re.compile(r"\bthree-dimensional\b", re.IGNORECASE), "3d"),
+    (re.compile(r"\btwo-dimensional\b", re.IGNORECASE), "2d"),
+)
+
+
+def normalize_tech_hyphens(text: str) -> str:
+    """Normalizes common hyphenated technical/dimensional terms (e.g. 3-D -> 3d, e-commerce -> ecommerce)."""
+    out = text or ""
+    for pat, repl in _HYPHEN_TECH_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
 
 
 @functools.lru_cache(maxsize=8192)
@@ -542,7 +567,7 @@ class HybridSemanticRetriever:
         Executes hybrid semantic search over capability records.
         Returns top relevant records, or empty list if confidence is below abstention threshold.
         """
-        clean_q = query.strip().lower()
+        clean_q = normalize_tech_hyphens(query.strip().lower())
         if not clean_q:
             return inventory_records[:limit]
 
@@ -579,6 +604,7 @@ class HybridSemanticRetriever:
         limit: int = 10,
         resource_types: Optional[Set[Any]] = None
     ) -> List[Any]:
+        query = normalize_tech_hyphens(query)
         query_tokens = [
             t for t in re.split(r'[^a-zA-Z0-9_\-]+', query)
             if (t.lower() in TECH_SHORT_TOKENS) or (len(t) > 2 and t.lower() not in STOPWORDS)
