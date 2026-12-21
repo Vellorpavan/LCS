@@ -224,8 +224,14 @@ class SemanticReasoner:
                 else:
                     clauses.append(part)
 
-        # Deduplicate while preserving order
-        reqs: List[RequirementItem] = []
+        # Deduplicate while preserving order, excluding pure filesystem-destination clauses
+        # when substantive functional clauses exist (preserving the path in the objective).
+        _fs_dest_re = re.compile(
+            r"^(?:create|make|put|place|save|store|output)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:folder|directory|dir|subdirectory|subdir)\b"
+            r"(?=.*(?:\bnamed\b|\bname\s+(?:as|it)\b|\bcalled\b|\bin\s+this\s+project\b|\bunder\b|\bat\b))",
+            re.IGNORECASE,
+        )
+        raw_reqs: List[Tuple[str, List[str]]] = []
         seen_texts: Set[str] = set()
         for c in clauses:
             norm = c.lower().strip(" .")
@@ -235,14 +241,19 @@ class SemanticReasoner:
             if not kws:
                 continue
             seen_texts.add(norm)
-            reqs.append(
-                RequirementItem(
-                    id=f"req-item-{len(reqs) + 1}",
-                    text=c.strip(" ."),
-                    kind="explicit",
-                    keywords=kws,
-                )
+            raw_reqs.append((c.strip(" ."), kws))
+
+        non_dest_reqs = [(txt, kws) for txt, kws in raw_reqs if not _fs_dest_re.search(txt)]
+        selected_reqs = non_dest_reqs if non_dest_reqs else raw_reqs
+        reqs: List[RequirementItem] = [
+            RequirementItem(
+                id=f"req-item-{idx + 1}",
+                text=txt,
+                kind="explicit",
+                keywords=kws,
             )
+            for idx, (txt, kws) in enumerate(selected_reqs)
+        ]
 
         if not reqs:
             reqs.append(
@@ -627,6 +638,7 @@ class SemanticReasoner:
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
         "elasticsearch", "opensearch",
         "blender", "godot", "unreal", "unity", "swiftui", "kubernetes",
+        "cesium", "arcgis", "lidar", "potree", "gis", "geospatial",
     }
 
     @classmethod
@@ -770,6 +782,40 @@ class SemanticReasoner:
                     contradiction_reason=f"Capability transforms input into unrequested output modality '{_target_mod}'.",
                     relevance_score=0.0,
                 )
+        # Reject skills explicitly scoped to a platform-specific config file (e.g. wrangler.jsonc/toml)
+        # when neither the tool nor its config file is mentioned in the objective.
+        _config_prereqs = re.findall(
+            r"\b(wrangler\.(?:jsonc|json|toml)|cargo\.toml|pubspec\.yaml|composer\.json|pom\.xml|build\.gradle|go\.mod|astro\.config|nuxt\.config|svelte\.config)\b",
+            desc_only_text,
+        )
+        if _config_prereqs:
+            _prereq_roots = {cf.split(".")[0] for cf in _config_prereqs}
+            if not (_prereq_roots & full_obj_words) and not any(cf in full_obj_norm for cf in _config_prereqs):
+                return EligibilityVerdict(
+                    eligible=False,
+                    matched_requirement=requirement_text,
+                    purpose_alignment="prerequisite_mismatch",
+                    deliverable_role="none",
+                    contradiction_reason=f"Capability requires project configuration {sorted(set(_config_prereqs))[:2]} absent from objective.",
+                    relevance_score=0.0,
+                )
+        # Reject installer/packaging-specific skills when the objective asks for a library/module/script
+        # rather than building an executable installer/bundle.
+        _installer_terms = ("pyinstaller", "installer", "installers", "nsis", "inno setup", ".dmg", ".msi", ".pkg")
+        _installer_obj_terms = {"installer", "installers", "pyinstaller", "dmg", "msi", "pkg", "nsis", "exe", "executable", "standalone", "bundle", "distribute", "distribution", "package", "packaging"}
+        if (
+            any(t in desc_only_text for t in _installer_terms)
+            and any(t in c_name for t in ("installer", "pyinstaller"))
+            and not (_installer_obj_terms & full_obj_words)
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="output_modality_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Capability produces application installers/executables not requested by the objective.",
+                relevance_score=0.0,
+            )
         desc_words_raw = set(re.split(r"[^a-z0-9_+#.-]+", normalize_tech_hyphens(desc_only_text)))
         purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", normalize_tech_hyphens(c_name + " " + purpose_text)))
         desc_domain_markers = desc_words_raw & cls._CONTRADICTORY_DOMAIN_MARKERS

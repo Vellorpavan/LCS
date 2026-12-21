@@ -565,6 +565,57 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             )
             self.assertEqual(bad["status"], "RECONCILIATION_REJECTED", bad)
 
+    def test_14_filesystem_destination_and_prerequisite_and_modality_guards(self) -> None:
+        # 1. Pure filesystem destination clause excluded when functional clause exists
+        reqs = SemanticReasoner.decompose_requirements(
+            "Create a folder in this project folder the name as 3-D and you can build a 3-D shopping website"
+        )
+        self.assertEqual(len(reqs), 1, reqs)
+        self.assertIn("shopping website", reqs[0].text.lower())
+
+        # 2. Config-file prerequisite mismatch rejects Wrangler on Python CLI JSON objective
+        v_wrangler = SemanticReasoner.assess_semantic_eligibility(
+            name="wrangler",
+            description="Run or troubleshoot Wrangler CLI commands in projects that have a wrangler.jsonc, wrangler.json, or wrangler.toml file.",
+            instructions="",
+            requirement_text="Build a Python CLI task timer utility with JSON storage",
+            objective="Build a Python CLI task timer utility with JSON storage",
+        )
+        self.assertFalse(v_wrangler.eligible)
+        self.assertEqual(v_wrangler.purpose_alignment, "prerequisite_mismatch")
+
+        # 3. GIS/geospatial 3D specialization rejected on 3D shopping website
+        v_gis = SemanticReasoner.assess_semantic_eligibility(
+            name="agency-3d-scene-developer",
+            description="Web 3D visualization specialist who creates immersive 3D scenes, terrain models, point cloud visualizations, using Cesium, ArcGIS Scene Viewer.",
+            instructions="",
+            requirement_text="build a 3-D shopping website",
+            objective="build a 3-D shopping website",
+        )
+        self.assertFalse(v_gis.eligible)
+        self.assertEqual(v_gis.purpose_alignment, "contradictory_domain")
+
+        # 4. Installer output mismatch rejects generating-python-installer on CSV library
+        v_inst = SemanticReasoner.assess_semantic_eligibility(
+            name="generating-python-installer",
+            description="Builds cross-platform Python desktop installers using PyInstaller (.dmg, .msi).",
+            instructions="",
+            requirement_text="Build a Python CSV analyzer library",
+            objective="Build a Python CSV analyzer library",
+        )
+        self.assertFalse(v_inst.eligible)
+        self.assertEqual(v_inst.purpose_alignment, "output_modality_mismatch")
+
+        # Installer skill stays eligible when installer/executable IS explicitly requested
+        v_inst_ok = SemanticReasoner.assess_semantic_eligibility(
+            name="generating-python-installer",
+            description="Builds cross-platform Python desktop installers using PyInstaller (.dmg, .msi).",
+            instructions="",
+            requirement_text="Build a standalone Python desktop installer with PyInstaller",
+            objective="Build a standalone Python desktop installer with PyInstaller",
+        )
+        self.assertTrue(v_inst_ok.eligible)
+
 
 if __name__ == "__main__":
     unittest.main()

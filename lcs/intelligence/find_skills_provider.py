@@ -259,7 +259,18 @@ def detect_skills_cli_environment(
 
 
 def generate_discovery_queries(requirement_text: str, objective: str = "") -> List[str]:
-    """Generates bounded, domain-general discovery queries from an uncovered requirement."""
+    """Generates bounded, domain-general discovery queries from an uncovered requirement.
+
+    Strips generic action verbs before constructing queries and prioritizes the
+    most specific multi-token domain queries before broader fallbacks so the
+    external discovery budget is not spent on generic verbs.
+    """
+    _generic_action_verbs = {
+        "configure", "create", "build", "implement", "setup", "set", "write",
+        "add", "make", "use", "fix", "update", "deploy", "run", "install",
+        "help", "manage", "enable", "handle", "generate", "develop", "design",
+        "check", "verify", "test", "ensure", "support", "author", "module",
+    }
     cleaned_req = re.sub(r"^\s*/?call-me\b[:\s]*", "", requirement_text or "", flags=re.IGNORECASE)
     cleaned_obj = re.sub(r"^\s*/?call-me\b[:\s]*", "", objective or "", flags=re.IGNORECASE)
     raw_tokens = [
@@ -267,21 +278,25 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         for t in re.split(r"[^A-Za-z0-9_+#.-]+", cleaned_req)
         if len(t) >= 2
     ]
-    core = [t for t in raw_tokens if t and t not in _STOP_WORDS and t != "call-me"]
+    non_stop = [t for t in raw_tokens if t and t not in _STOP_WORDS and t != "call-me"]
+    core = [t for t in non_stop if t not in _generic_action_verbs]
     if not core:
-        core = [
+        core = non_stop
+    if not core:
+        obj_tokens = [
             re.sub(r"\.(?:md|py|ts|tsx|js|json|yaml|yml|html|css|sh)$", "", t.lower())
             for t in re.split(r"[^A-Za-z0-9_+#.-]+", cleaned_obj)
             if len(t) >= 3 and t.lower() not in _STOP_WORDS and t.lower() != "call-me"
         ]
+        core = [t for t in obj_tokens if t not in _generic_action_verbs] or obj_tokens
 
     queries: List[str] = []
+    if len(core) >= 3:
+        queries.append(" ".join(core[:3]))
+    if len(core) >= 2:
+        queries.append(" ".join(core[:2]))
     if core:
         queries.append(core[0])
-        if len(core) > 1:
-            queries.append(" ".join(core[:2]))
-        if len(core) > 2:
-            queries.append(" ".join(core[:3]))
     elif requirement_text.strip():
         queries.append(requirement_text.strip()[:40])
 
