@@ -128,6 +128,9 @@ FULFILLMENT_GATE_SPEC = FormalSpecification(
     invariants=[
         "Monotonicity: flipping any gate from True to False never changes fulfilled from False to True.",
         "Zero bypass: no subset of five True gates can compensate for one False gate.",
+        "Production correspondence (entry_point.py:863-871): production additionally conjuncts "
+        "(not substitute_detected) and (not skipped_test_detected), while enforcing independent review "
+        "upstream via res.is_verified.",
     ],
     source_module="lcs/interface/entry_point.py",
     spec_text=(
