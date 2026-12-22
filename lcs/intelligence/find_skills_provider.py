@@ -58,6 +58,7 @@ _STOP_WORDS: Set[str] = {
     "a", "an", "the", "and", "or", "with", "for", "to", "of", "in", "on", "by",
     "into", "from", "using", "via", "that", "this", "is", "are", "be", "as",
     "our", "your", "my", "its", "their", "his", "her", "we", "you", "they",
+    "can", "could", "would", "should", "will", "may", "might", "want", "need", "please", "me", "let",
     "build", "create", "make", "write", "implement", "develop", "generate",
     "transform", "update", "add", "existing", "project", "new", "clean", "clear",
     "good", "best", "world", "class", "system", "tool", "app", "service",
@@ -440,13 +441,36 @@ def evaluate_candidate(
     if not candidate.is_safe:
         candidate.rejection_reason = f"Security/governance rejection: {'; '.join(candidate.safety_issues)}"
 
-    # Generalized semantic eligibility gate (before ranking; popularity never rescues ineligible candidates)
+    # Generalized semantic eligibility gate (before ranking; popularity never rescues ineligible candidates).
+    # Extract YAML frontmatter description so external and local skills undergo identical qualification.
     from .semantic_reasoner import SemanticReasoner
+    extracted_desc = ""
+    if content:
+        fm_match = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
+        if fm_match:
+            fm_body = fm_match.group(1)
+            d_match = re.search(r"^description:\s*(.+)$", fm_body, re.MULTILINE)
+            if d_match:
+                raw_d = d_match.group(1).strip()
+                if raw_d in (">", "|", ">-", "|-"):
+                    lines_after = fm_body[d_match.end():].splitlines()
+                    folded = []
+                    for ln in lines_after:
+                        if ln and (ln[0] in (" ", "\t")):
+                            folded.append(ln.strip())
+                        elif not ln.strip():
+                            continue
+                        else:
+                            break
+                    extracted_desc = " ".join(folded).strip()
+                else:
+                    extracted_desc = raw_d.strip().strip("\"'")
     elig = SemanticReasoner.assess_semantic_eligibility(
         name=candidate.skill,
-        description="",
+        description=extracted_desc,
         instructions=content,
         requirement_text=requirement_text,
+        objective=requirement_text,
     )
     if not elig.eligible:
         candidate.relevance_score = 0.0

@@ -782,6 +782,21 @@ class SemanticReasoner:
                     contradiction_reason=f"Capability transforms input into unrequested output modality '{_target_mod}'.",
                     relevance_score=0.0,
                 )
+        # Reject static mockup/image-generation playbooks when the objective requests an interactive
+        # website/storefront/application rather than mockup pictures or pitch-deck visuals.
+        if (
+            any(mt in desc_only_text for mt in ("mockup", "mockups", "product-shots"))
+            and any(wt in full_obj_words for wt in ("website", "webapp", "storefront", "application", "app"))
+            and not any(mt in full_obj_words for mt in ("mockup", "mockups", "picture", "pictures", "photo", "photos", "shot", "shots", "pitch", "ad", "ads", "deck"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="output_modality_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Capability produces static mockups/images rather than an interactive website/application.",
+                relevance_score=0.0,
+            )
         # Reject skills explicitly scoped to a platform-specific config file (e.g. wrangler.jsonc/toml)
         # when neither the tool nor its config file is mentioned in the objective.
         _config_prereqs = re.findall(

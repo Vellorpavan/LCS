@@ -639,4 +639,71 @@ def test_generate_discovery_queries_prioritizes_domain_terms_over_action_verbs()
     assert qs[2] == "terraform"
     assert all("configure" not in q for q in qs)
 
+    qs_3d = generate_discovery_queries("you can build a 3-D shopping website")
+    assert qs_3d[0] == "3-d shopping website"
+    assert all("can" not in q.split() for q in qs_3d)
+
+
+def test_external_and_local_qualification_parity_and_mockup_rejection():
+    from lcs.intelligence.find_skills_provider import ExternalSkillCandidate, evaluate_candidate
+    from lcs.intelligence.semantic_reasoner import SemanticReasoner
+
+    mockup_md = (
+        "---\n"
+        "name: packaging-mockups\n"
+        'description: "Make realistic 3D packaging mockups from a brand\'s website, for ads, pitch decks and packaging decisions. Runs on the Hypesonic MCP."\n'
+        "---\n"
+        "# Packaging mockups\n"
+        "Generates 12 static product-shot pictures at 4:5.\n"
+    )
+    cand = ExternalSkillCandidate(owner="hypesonic-com", repo="playbooks", skill="packaging-mockups", installs=2)
+    res = evaluate_candidate(
+        cand,
+        "you can build a 3-D shopping website",
+        fetch_skill_md_fn=lambda c: (mockup_md, "https://example.invalid/SKILL.md"),
+    )
+    assert res.relevance_score == 0.0
+    assert res.rejection_reason is not None
+    assert "mockup" in res.rejection_reason.lower()
+
+    # Exact parity with local qualification on identical SKILL.md
+    local_v = SemanticReasoner.assess_semantic_eligibility(
+        name="packaging-mockups",
+        description="Make realistic 3D packaging mockups from a brand's website, for ads, pitch decks and packaging decisions. Runs on the Hypesonic MCP.",
+        instructions=mockup_md,
+        requirement_text="you can build a 3-D shopping website",
+        objective="you can build a 3-D shopping website",
+    )
+    assert not local_v.eligible
+    assert local_v.purpose_alignment == "output_modality_mismatch"
+
+    # Genuinely applicable skill qualifies regardless of obscure name
+    good_md = (
+        "---\n"
+        "name: zzz-obscure-helper\n"
+        'description: "Build interactive 3D shopping websites and WebGL storefront catalogs with cart state."\n'
+        "---\n"
+        "# Storefront builder\n"
+        "Builds Three.js interactive shopping websites with product catalog and cart.\n"
+    )
+    good_cand = ExternalSkillCandidate(owner="vercel-labs", repo="web3d", skill="zzz-obscure-helper", installs=50)
+    good_res = evaluate_candidate(
+        good_cand,
+        "you can build a 3-D shopping website",
+        fetch_skill_md_fn=lambda c: (good_md, "https://example.invalid/good/SKILL.md"),
+    )
+    assert good_res.relevance_score > 0.0
+    assert good_res.rejection_reason is None
+
+    # Missing/malformed description cannot bypass qualification for unrelated content
+    bad_md = "Just some random notes about cooking pasta and boiling water."
+    bad_cand = ExternalSkillCandidate(owner="acme", repo="notes", skill="pasta-notes", installs=1)
+    bad_res = evaluate_candidate(
+        bad_cand,
+        "you can build a 3-D shopping website",
+        fetch_skill_md_fn=lambda c: (bad_md, "https://example.invalid/bad/SKILL.md"),
+    )
+    assert bad_res.relevance_score == 0.0
+    assert bad_res.rejection_reason is not None
+
 
