@@ -1004,90 +1004,117 @@ class FindSkillsAcquisitionCoordinator:
             queries = generate_discovery_queries(req_text, objective)
             found_for_gap = False
 
+            pending_queries: List[str] = []
             for q in queries:
-                if q in seen_queries or iterations >= self.max_iterations:
+                if q in seen_queries or (iterations + len(pending_queries)) >= self.max_iterations:
                     continue
-                if (time.perf_counter() - t_start) >= self.discovery_budget_seconds:
+                seen_queries.add(q)
+                pending_queries.append(q)
+            if not pending_queries:
+                continue
+
+            if (time.perf_counter() - t_start) >= self.discovery_budget_seconds:
+                report["discovery_timed_out"] = True
+                report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
+                break
+
+            def _run_one_query(q_text: str) -> Tuple[str, Any, Optional[Exception], bool]:
+                last_e: Optional[Exception] = None
+                timed_out = False
+                for attempt in range(self.search_retries + 1):
+                    rem = self.discovery_budget_seconds - (time.perf_counter() - t_start)
+                    if rem <= 0.5:
+                        return q_text, None, None, True
+                    call_to = max(1.0, min(self.search_timeout, rem))
+                    try:
+                        p = self._run_skills_cli(["find", q_text], cwd=workspace_root, timeout=call_to)
+                        return q_text, p, None, False
+                    except subprocess.TimeoutExpired as exc:
+                        last_e = exc
+                        timed_out = True
+                        if attempt >= self.search_retries:
+                            return q_text, None, last_e, True
+                    except KeyboardInterrupt:
+                        raise
+                    except Exception as exc:
+                        return q_text, None, exc, False
+                return q_text, None, last_e, timed_out
+
+            iterations += len(pending_queries)
+            report["queries_executed"].extend(pending_queries)
+            if self.progress_callback is not None:
+                self.progress_callback(
+                    f"Searching external Find Skills concurrently ({len(pending_queries)} queries): {', '.join(pending_queries)}"
+                )
+
+            query_results: List[Tuple[str, Any, Optional[Exception], bool]] = []
+            if len(pending_queries) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                try:
+                    with ThreadPoolExecutor(max_workers=min(3, len(pending_queries))) as ex:
+                        query_results = list(ex.map(_run_one_query, pending_queries))
+                except KeyboardInterrupt:
+                    report["status"] = "CANCELLED"
+                    report["recovery_action"] = "External discovery cancelled; local inventory preserved and unresolved gaps remain blocked."
+                    report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                    return report
+            else:
+                try:
+                    query_results = [_run_one_query(pending_queries[0])]
+                except KeyboardInterrupt:
+                    report["status"] = "CANCELLED"
+                    report["recovery_action"] = "External discovery cancelled; local inventory preserved and unresolved gaps remain blocked."
+                    report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                    return report
+
+            # Deterministically merge and deduplicate candidates across parallel queries
+            merged_raw_cands: List[ExternalSkillCandidate] = []
+            seen_raw_specs: Set[str] = set()
+            for q_text, proc, last_exc, timed_out in query_results:
+                if timed_out:
+                    report["discovery_timed_out"] = True
+                    report["recovery_action"] = "External discovery timed out; local inventory preserved and unresolved gaps remain blocked."
+                if last_exc is not None or proc is None:
+                    if last_exc is not None:
+                        report["rejected_candidates"].append({"query": q_text, "reason": f"Search failed: {last_exc}"})
+                    continue
+                if proc.returncode != 0:
+                    report["rejected_candidates"].append({"query": q_text, "reason": f"npx skills find exited {proc.returncode}"})
+                    continue
+                for c in parse_skills_find_output(proc.stdout):
+                    if c.package_spec not in seen_raw_specs:
+                        seen_raw_specs.add(c.package_spec)
+                        merged_raw_cands.append(c)
+
+            evaluated: List[ExternalSkillCandidate] = []
+            for c in merged_raw_cands[:8]:
+                rem_eval = self.discovery_budget_seconds - (time.perf_counter() - t_start)
+                if rem_eval <= 0.5:
                     report["discovery_timed_out"] = True
                     report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
                     break
-                seen_queries.add(q)
-                iterations += 1
-                report["queries_executed"].append(q)
-                if self.progress_callback is not None:
-                    self.progress_callback(f"Searching external Find Skills ({iterations}/{self.max_iterations}): {q}")
-
-                proc = None
-                last_exc: Optional[Exception] = None
-                for attempt in range(self.search_retries + 1):
-                    remaining = self.discovery_budget_seconds - (time.perf_counter() - t_start)
-                    if remaining <= 0.5:
-                        report["discovery_timed_out"] = True
-                        report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
-                        break
-                    call_timeout = max(1.0, min(self.search_timeout, remaining))
-                    try:
-                        proc = self._run_skills_cli(["find", q], cwd=workspace_root, timeout=call_timeout)
-                        last_exc = None
-                        break
-                    except subprocess.TimeoutExpired as exc:
-                        last_exc = exc
-                        report["discovery_timed_out"] = True
-                        report["recovery_action"] = "External discovery timed out; local inventory preserved and unresolved gaps remain blocked."
-                        if attempt >= self.search_retries:
-                            break
-                    except KeyboardInterrupt:
-                        report["status"] = "CANCELLED"
-                        report["recovery_action"] = "External discovery cancelled; local inventory preserved and unresolved gaps remain blocked."
-                        report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
-                        return report
-                    except Exception as exc:
-                        last_exc = exc
-                        break
-
-                if last_exc is not None or proc is None:
-                    if last_exc is not None:
-                        report["rejected_candidates"].append({"query": q, "reason": f"Search failed: {last_exc}"})
-                    if report["discovery_timed_out"]:
-                        break
-                    continue
-
-                if proc.returncode != 0:
-                    report["rejected_candidates"].append({"query": q, "reason": f"npx skills find exited {proc.returncode}"})
-                    continue
-
-                raw_cands = parse_skills_find_output(proc.stdout)
-                evaluated: List[ExternalSkillCandidate] = []
-                for c in raw_cands[:5]:
-                    rem_eval = self.discovery_budget_seconds - (time.perf_counter() - t_start)
-                    if rem_eval <= 0.5:
-                        report["discovery_timed_out"] = True
-                        report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
-                        break
-                    ev = evaluate_candidate(
-                        c,
-                        req_text,
-                        existing_inventory=inventory,
-                        trusted_owners=self.trusted_owners,
-                        fetch_skill_md_fn=self.fetch_skill_md_fn,
-                        fetch_timeout=min(5.0, rem_eval),
-                    )
-                    report["candidates_evaluated"].append(ev.to_dict())
-                    if ev.is_safe and not ev.is_duplicate and ev.relevance_score >= 20.0:
-                        evaluated.append(ev)
-                    else:
-                        report["rejected_candidates"].append({
-                            "package_spec": ev.package_spec,
-                            "reason": ev.rejection_reason or "Below relevance/safety threshold",
-                        })
-
-                if self.policy == AcquisitionPolicy.TRUSTED_AUTO and approval_callback is None:
-                    evaluated.sort(key=lambda x: (x.is_trusted_source, x.relevance_score), reverse=True)
+                ev = evaluate_candidate(
+                    c,
+                    req_text,
+                    existing_inventory=inventory,
+                    trusted_owners=self.trusted_owners,
+                    fetch_skill_md_fn=self.fetch_skill_md_fn,
+                    fetch_timeout=min(5.0, rem_eval),
+                )
+                report["candidates_evaluated"].append(ev.to_dict())
+                if ev.is_safe and not ev.is_duplicate and ev.relevance_score >= 20.0:
+                    evaluated.append(ev)
                 else:
-                    evaluated.sort(key=lambda x: x.relevance_score, reverse=True)
-                if not evaluated:
-                    continue
+                    report["rejected_candidates"].append({
+                        "package_spec": ev.package_spec,
+                        "reason": ev.rejection_reason or "Below relevance/safety threshold",
+                    })
 
+            if self.policy == AcquisitionPolicy.TRUSTED_AUTO and approval_callback is None:
+                evaluated.sort(key=lambda x: (x.is_trusted_source, x.relevance_score), reverse=True)
+            else:
+                evaluated.sort(key=lambda x: x.relevance_score, reverse=True)
+            if evaluated:
                 for best in evaluated[:3]:
                     if best.package_spec in acquired_specs:
                         continue
@@ -1105,8 +1132,6 @@ class FindSkillsAcquisitionCoordinator:
                         report["status"] = receipt.authorization_decision
                         found_for_gap = True
                         break
-                if found_for_gap:
-                    break
 
             if not found_for_gap and report["status"] == "NO_ACTION":
                 report["status"] = "NO_SUITABLE_CANDIDATE"

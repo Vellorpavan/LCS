@@ -725,3 +725,57 @@ def test_multi_strategy_synonym_queries_across_domains():
     assert len(qs_infra) <= 4
 
 
+def test_parallel_external_discovery_executes_concurrently_and_deduplicates(tmp_path):
+    import threading
+    import time
+    from lcs.intelligence.find_skills_provider import AcquisitionPolicy, FindSkillsAcquisitionCoordinator
+
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fake_run(cmd, **kwargs):
+        nonlocal active, max_active
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="v24.13.1\n", stderr="")
+        if "find" in cmd:
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.15)
+            with lock:
+                active -= 1
+            out = "vercel-labs/web3d@threejs-shop 100 installs\nhttps://skills.sh/vercel-labs/web3d/threejs-shop\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    class FakeGap:
+        requirement_text = "you can build a 3-D shopping website"
+        discovery_query = "3-d shopping website"
+
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.ASK,
+        max_iterations=4,
+        search_timeout=5.0,
+        discovery_budget_seconds=10.0,
+        run_fn=fake_run,
+        which_fn=lambda name: f"/usr/bin/{name}",
+        fetch_skill_md_fn=lambda c: (
+            "---\nname: threejs-shop\ndescription: \"Build interactive 3D shopping websites with Three.js.\"\n---\n# Three.js Shop\n",
+            "https://example.invalid/SKILL.md",
+        ),
+    )
+    inv = type("Inv", (), {"total_count": 0, "list_all": lambda self: []})()
+    report = coord.resolve_gaps(
+        gaps=[FakeGap()],
+        objective="you can build a 3-D shopping website",
+        workspace_root=str(tmp_path),
+        inventory=inv,
+    )
+    assert len(report["queries_executed"]) >= 2
+    assert max_active >= 2, f"Expected concurrent discovery execution, observed max_active={max_active}"
+    # Duplicate candidate across parallel queries must be evaluated only once
+    assert len(report["candidates_evaluated"]) == 1
+    assert report["status"] == "APPROVAL_REQUIRED"
+
+
