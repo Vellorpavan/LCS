@@ -61,7 +61,7 @@ py-modules = [
 include = ["lcs*"]
 
 [tool.setuptools.package-data]
-lcs = ["*.sql", "schemas/*.sql", "starter_skills/**/*"]
+lcs = ["*.sql", "schemas/*.sql", "starter_skills/**/*", "verification/formal/*.antt"]
 
 [tool.pytest.ini_options]
 testpaths = ["."]
