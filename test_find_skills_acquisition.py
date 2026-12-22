@@ -779,3 +779,38 @@ def test_parallel_external_discovery_executes_concurrently_and_deduplicates(tmp_
     assert report["status"] == "APPROVAL_REQUIRED"
 
 
+def test_capability_profile_ignores_code_fences_and_pure_markdown_links():
+    from types import SimpleNamespace
+    from lcs.intelligence.capability_profile import extract_capability_profile
+
+    raw = (
+        "---\nname: sample-doc-skill\ndescription: Author clear docs.\n---\n"
+        "## Workflow\n"
+        "1. Audit public interfaces before writing.\n"
+        "- [Advanced Tutorial: Add Authentication](link)\n"
+        "- [Reference: Full API Docs](https://example.invalid/api)\n"
+        "```markdown\n"
+        "### Step 1: Set up your project\n"
+        "### Step 2: Install dependencies\n"
+        "```\n"
+        "2. Verify examples execute cleanly.\n"
+    )
+    rec = SimpleNamespace(
+        urn="urn:lcs:skill:test:sample-doc-skill",
+        name="sample-doc-skill",
+        resource_type=SimpleNamespace(value="SKILL"),
+        description="Author clear docs.",
+        raw_content=raw,
+        tags=[],
+        categories=[],
+        provenance=None,
+        execution_requirements=None,
+        security_flags=[],
+    )
+    prof = extract_capability_profile(rec)
+    assert "Audit public interfaces before writing." in prof.workflow_steps
+    assert "Verify examples execute cleanly." in prof.workflow_steps
+    assert all("](link)" not in s and "https://example.invalid" not in s for s in prof.workflow_steps)
+    assert all("Set up your project" not in s and "Install dependencies" not in s for s in prof.workflow_steps)
+
+

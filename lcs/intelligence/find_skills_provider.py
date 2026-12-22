@@ -1023,9 +1023,9 @@ class FindSkillsAcquisitionCoordinator:
                 timed_out = False
                 for attempt in range(self.search_retries + 1):
                     rem = self.discovery_budget_seconds - (time.perf_counter() - t_start)
-                    if rem <= 0.5:
+                    if rem <= 0.1:
                         return q_text, None, None, True
-                    call_to = max(1.0, min(self.search_timeout, rem))
+                    call_to = min(self.search_timeout, rem)
                     try:
                         p = self._run_skills_cli(["find", q_text], cwd=workspace_root, timeout=call_to)
                         return q_text, p, None, False
@@ -1089,7 +1089,7 @@ class FindSkillsAcquisitionCoordinator:
             evaluated: List[ExternalSkillCandidate] = []
             for c in merged_raw_cands[:8]:
                 rem_eval = self.discovery_budget_seconds - (time.perf_counter() - t_start)
-                if rem_eval <= 0.5:
+                if rem_eval <= 0.1:
                     report["discovery_timed_out"] = True
                     report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
                     break
