@@ -85,7 +85,7 @@ TECHNICAL_SYNONYMS: Dict[str, List[str]] = {
 
     # 3D, CGI & Computer Graphics
     "blender": ["hard-surface", "lighting", "materials", "character-artist", "blender-modeler"],
-    "3d": ["hard-surface", "lighting", "materials", "blender-modeler", "teardown"],
+    "3d": ["webgl", "threejs", "three-dimensional", "spatial", "scene"],
     "lighting": ["lighting", "camera-cinematography"],
     "material": ["materials", "lookdev"],
     "materials": ["materials", "lookdev"],

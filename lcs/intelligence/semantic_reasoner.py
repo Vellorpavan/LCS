@@ -1002,9 +1002,11 @@ class SemanticReasoner:
                     relevance_score=0.0,
                 )
 
-        # Minimum requirement-to-capability relationship bar (description/instruction alignment required)
+        # Minimum requirement-to-capability relationship bar (description/instruction alignment required).
+        # A single keyword match must not establish functional eligibility on a multi-part requirement
+        # merely because a skill name anchor overlaps.
         min_purpose_hits = 1 if len(req_subject) <= 1 else 2
-        if len(purpose_hits) < min_purpose_hits and not (matched_anchors and len(purpose_hits) >= 1):
+        if len(purpose_hits) < min_purpose_hits:
             return EligibilityVerdict(
                 eligible=False,
                 matched_requirement=requirement_text,
