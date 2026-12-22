@@ -1372,9 +1372,23 @@ class SemanticReasoner:
                     rm for rm in inventory.search(req.text, limit=25)
                     if not is_compatible_fn or is_compatible_fn(rm.urn, active_host)
                 ][:20]
+                # Multi-strategy semantic expansion: also retrieve using equivalent terminology
+                # so skills with obscure names or alternate descriptions are always discovered.
+                alt_terms = [
+                    t for t in sorted(req_exp - set(req.keywords))
+                    if len(t) >= 3 and t not in STOPWORDS
+                ][:6]
+                alt_matches = (
+                    [
+                        am for am in inventory.search(" ".join(alt_terms), limit=12)
+                        if not is_compatible_fn or is_compatible_fn(am.urn, active_host)
+                    ]
+                    if alt_terms
+                    else []
+                )
                 merged = list(obj_matches)
                 seen_m = {m.urn for m in merged}
-                for rm in req_matches + ws_recs:
+                for rm in req_matches + alt_matches + ws_recs:
                     if rm.urn not in seen_m:
                         merged.append(rm)
                         seen_m.add(rm.urn)

@@ -707,3 +707,21 @@ def test_external_and_local_qualification_parity_and_mockup_rejection():
     assert bad_res.rejection_reason is not None
 
 
+def test_multi_strategy_synonym_queries_across_domains():
+    from lcs.intelligence.find_skills_provider import generate_discovery_queries
+
+    qs_3d = generate_discovery_queries("you can build a 3-D shopping website")
+    assert qs_3d[0] == "3-d shopping website"
+    assert len(qs_3d) >= 3
+    # Synonym-expanded query includes equivalent terminology beyond raw token truncation
+    assert any(tok in " ".join(qs_3d[1:]) for tok in ("webgl", "threejs", "three-dimensional"))
+
+    qs_docs = generate_discovery_queries("Create concise operator documentation")
+    assert len(qs_docs) >= 2
+    assert any(tok in " ".join(qs_docs) for tok in ("docs", "readme", "documentation"))
+
+    qs_infra = generate_discovery_queries("Configure Terraform AWS EKS cluster ingress module")
+    assert qs_infra[0] == "terraform aws eks ingress"
+    assert len(qs_infra) <= 4
+
+

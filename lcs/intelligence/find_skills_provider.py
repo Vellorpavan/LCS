@@ -292,6 +292,22 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         ]
         core = [t for t in obj_tokens if t not in _generic_action_verbs] or obj_tokens
 
+    # Reuse existing TECHNICAL_SYNONYMS for multi-strategy semantic query diversity
+    from ..inventory.hybrid_retrieval import TECHNICAL_SYNONYMS
+
+    syn_terms: List[str] = []
+    core_set = set(core)
+    for tok in core:
+        lookup = tok.replace("-", "") if tok in ("3-d", "2-d") else tok
+        for syn in TECHNICAL_SYNONYMS.get(lookup, [])[:2]:
+            syn_l = syn.lower().strip()
+            if syn_l and syn_l not in core_set and syn_l not in syn_terms:
+                syn_terms.append(syn_l)
+            if len(syn_terms) >= 3:
+                break
+        if len(syn_terms) >= 3:
+            break
+
     queries: List[str] = []
     if len(core) >= 4:
         queries.append(" ".join(core[:4]))
@@ -303,8 +319,10 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         queries.append(core[0])
     elif requirement_text.strip():
         queries.append(requirement_text.strip()[:40])
+    if syn_terms:
+        queries.append(" ".join(syn_terms[:3]))
 
-    # Deduplicate preserving order, max 3 queries per requirement
+    # Deduplicate preserving order, max 4 diverse queries per requirement
     seen: Set[str] = set()
     unique: List[str] = []
     for q in queries:
@@ -312,7 +330,7 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         if qn and qn not in seen:
             seen.add(qn)
             unique.append(qn)
-    return unique[:3]
+    return unique[:4]
 
 
 def parse_skills_find_output(stdout: str) -> List[ExternalSkillCandidate]:
