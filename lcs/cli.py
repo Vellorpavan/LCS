@@ -1330,10 +1330,9 @@ def cmd_install_command(ctx: LCSContext, args: argparse.Namespace) -> int:
     installed = {}
     try:
         if env in ("codex", "all") and is_global:
-            root = os.path.expanduser("~")
-            installed["Codex ($call-me)"] = ctx.command_generator.install_antigravity(root, overwrite=overwrite)
+            installed["Codex ($call-me)"] = ctx.command_generator.install_codex(workspace, is_global=True, overwrite=overwrite)
         elif env == "codex":
-            installed["Codex ($call-me)"] = ctx.command_generator.install_antigravity(workspace, overwrite=overwrite)
+            installed["Codex ($call-me)"] = ctx.command_generator.install_codex(workspace, overwrite=overwrite)
 
         if env in ("antigravity", "all"):
             p = ctx.command_generator.install_antigravity(workspace, is_global=is_global, overwrite=overwrite)

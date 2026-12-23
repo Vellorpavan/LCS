@@ -374,7 +374,7 @@ When the user invokes `/call-me <objective>`:
         home_dir: Optional[str] = None,
         overwrite: bool = False
     ) -> str:
-        """Installs the Codex /call-me skill manifest."""
+        """Installs the Codex $call-me skill manifest using --host codex."""
         if is_global:
             home = home_dir or os.path.expanduser("~")
             target_dir = os.path.join(home, ".agents", "skills", "call-me")
@@ -382,7 +382,15 @@ When the user invokes `/call-me <objective>`:
             target_dir = os.path.join(workspace_root, ".agents", "skills", "call-me")
         os.makedirs(target_dir, exist_ok=True)
         file_path = os.path.join(target_dir, "SKILL.md")
-        cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(cls.ANTIGRAVITY_SKILL_TEMPLATE), overwrite=overwrite)
+        codex_template = (
+            cls.ANTIGRAVITY_SKILL_TEMPLATE
+            .replace("--host antigravity", "--host codex")
+            .replace("# /call-me —", "# $call-me —")
+            .replace("`/call-me <natural language task description>`", "`$call-me <natural language task description>`")
+            .replace("invokes `/call-me <objective>`", "invokes `$call-me <objective>`")
+            .replace("Invoking `/call-me`", "Invoking `$call-me`")
+        )
+        cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(codex_template), overwrite=overwrite)
         return file_path
 
     @classmethod
