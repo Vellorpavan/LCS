@@ -1854,6 +1854,21 @@ class LCSCoreBridge:
             workspace_root=actual_ws,
             plan_dict=plan_dict,
         )
+        # Propagate authorized specialist substitution into project contract component ownership
+        # while preserving original_owner_role and substitution_reason for full auditability.
+        if substituted and substitution_reason and str(substitution_reason).strip():
+            try:
+                from ..sync.contract import ProjectContractManager as _PCM
+                _pcm = _PCM(actual_ws)
+                _comps = _pcm.contract.get("components") or {}
+                if step_id in _comps and isinstance(_comps[step_id], dict):
+                    _comps[step_id].setdefault("original_owner_role", _comps[step_id].get("owner_role"))
+                    _comps[step_id]["owner_role"] = actual_role
+                    _comps[step_id]["substitution_reason"] = substitution_reason.strip()
+                    _comps[step_id]["last_updated_at"] = record["recorded_at"]
+                    _pcm._save()
+            except Exception:
+                pass
         return {
             "status": "EXECUTION_RECORDED",
             "run_id": run_id,

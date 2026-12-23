@@ -599,6 +599,7 @@ class CallMeInterface:
             exec_recs_eval = (p_obj_eval or {}).get("step_execution_records") or {}
             recorded_inv_to_role: Dict[str, str] = {}
             recorded_roles: set = set()
+            step_effective_role: Dict[str, str] = {}
             role_latest_exec_dt: Dict[str, _dt.datetime] = {}
             latest_non_review_dt = None
             planned_roles = {
@@ -621,6 +622,8 @@ class CallMeInterface:
                         if inv and arole:
                             recorded_inv_to_role[inv] = arole
                             recorded_roles.add(arole)
+                            if sid and (not rec.get("substituted") or str(rec.get("substitution_reason") or "").strip()):
+                                step_effective_role[sid] = arole
                         if arole and rec.get("recorded_at"):
                             try:
                                 rdt_role = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
@@ -650,7 +653,7 @@ class CallMeInterface:
             for comp_id, comp_meta in contract_components.items():
                 if not isinstance(comp_meta, dict):
                     continue
-                owner_r = comp_meta.get("owner_role")
+                owner_r = step_effective_role.get(comp_id) or comp_meta.get("owner_role")
                 for fp in (comp_meta.get("files") or []):
                     nf = _norm_ref(fp)
                     if nf:
@@ -741,7 +744,7 @@ class CallMeInterface:
                         if r and r != c_role and r in known_roles
                     }
                     for comp_name in (c.get("affects_components") or []):
-                        owner = (contract_components.get(comp_name) or {}).get("owner_role")
+                        owner = step_effective_role.get(comp_name) or (contract_components.get(comp_name) or {}).get("owner_role")
                         if owner and owner != c_role and owner in known_roles:
                             mandatory_recipients.add(owner)
                         for f_owner in file_to_owners.get(_norm_ref(comp_name), set()):

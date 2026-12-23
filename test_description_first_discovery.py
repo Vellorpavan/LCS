@@ -721,6 +721,79 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             self.assertTrue(v_ok["sync_verified"], v_ok)
             self.assertTrue(v_ok["objective_fulfilled"], v_ok)
 
+    def test_17_authorized_specialist_substitution_updates_sync_recipient(self) -> None:
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "k8s-helper", "Designs Kubernetes cluster ingress and deployments.")
+        _write_skill(ws, "doc-helper", "Authors concise operator documentation and runbooks.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Configure Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "step_id": "step-1-k8s", "role": "k8s-eng", "expected_deliverables": ["k8s.yaml"]},
+                            {"urn": by_name["doc-helper"].urn, "step_id": "step-2-doc", "role": "orig-doc-role", "expected_deliverables": ["RUNBOOK.md"]},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            for name, content in (("k8s.yaml", "kind: Ingress\n"), ("RUNBOOK.md", "# Runbook\n")):
+                with open(os.path.join(ws, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            steps_by_id = {st["step_id"]: st for st in plan["steps"]}
+            k8s_st = steps_by_id["step-1-k8s"]
+            doc_st = steps_by_id["step-2-doc"]
+            ci.record_step_execution(
+                run_id=run_id, step_id=k8s_st["step_id"], actual_role=k8s_st["role"],
+                invocation_id="inv-c17-k8s", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id=doc_st["step_id"], actual_role="actual-doc-role",
+                substitution_reason="Authorized specialist replacement for documentation authoring",
+                invocation_id="inv-c17-doc", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            mgr = ProjectContractManager(ws)
+            mgr.publish_contribution(
+                contributor_role=k8s_st["role"],
+                invocation_id="inv-c17-k8s",
+                kind="evidence",
+                topic="ingress_schema",
+                payload={"path": "k8s.yaml"},
+                affects_components=["RUNBOOK.md"],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            # Before replacement specialist consumes it -> blocked naming actual-doc-role (not orig-doc-role)
+            v_before = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertFalse(v_before["sync_verified"])
+            sync_ev = [e for e in v_before["evidence"] if "collective synchronization" in e["criterion"].lower()]
+            self.assertTrue(any("actual-doc-role" in e["details"] for e in sync_ev), sync_ev)
+
+            # After replacement specialist consumes it -> full FULFILLED verdict
+            mgr.get_relevant_context(
+                "actual-doc-role", invocation_id="inv-c17-doc", record_delivery=True,
+                run_id=run_id, caller_role="specialist", plan_revision=0,
+            )
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c17",
+                reviewed_files=["k8s.yaml", "RUNBOOK.md"], decision="APPROVE", workspace_root=ws,
+            )
+            v_ok = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertTrue(v_ok["orchestration_verified"], v_ok)
+            self.assertTrue(v_ok["sync_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

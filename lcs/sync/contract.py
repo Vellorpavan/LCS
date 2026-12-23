@@ -489,6 +489,11 @@ class ProjectContractManager:
             os.path.basename(str(f)) for comp in owned_comps.values()
             for f in (comp.get("files") or []) if f
         }
+        owned_files_norm = {
+            str(f).strip().replace("\\", "/").lstrip("./")
+            for comp in owned_comps.values()
+            for f in (comp.get("files") or []) if str(f).strip()
+        }
         is_consumer_role = any(
             kw in role.lower() or any(kw in cname.lower() for cname in owned_components)
             for kw in ("readme", "doc", "packager", "assembly", "review", "test")
@@ -502,6 +507,7 @@ class ProjectContractManager:
 
             targets = set(entry.get("target_roles") or [])
             affects = set(entry.get("affects_components") or [])
+            affects_norm = {str(a).strip().replace("\\", "/").lstrip("./") for a in affects if str(a).strip()}
             contrib_role = entry.get("contributor_role")
             contrib_comps = {
                 name: comp for name, comp in components.items()
@@ -532,6 +538,7 @@ class ProjectContractManager:
             if (
                 role in targets
                 or bool(affects & owned_components)
+                or bool(affects_norm & owned_files_norm)
                 or entry.get("kind") in ("error", "missing_expertise")
                 or dep_matched
                 or iface_matched
