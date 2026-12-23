@@ -641,6 +641,27 @@ class CallMeInterface:
             sync_failures: List[str] = []
             _TOKEN_TOPICS = {"noop", "ping", "test", "token", "dummy", "placeholder", "unrelated"}
 
+            # Build unified component-ID and workspace-relative deliverable-path index
+            def _norm_ref(val: str) -> str:
+                return str(val or "").replace("\\", "/").lstrip("./").strip()
+
+            valid_component_refs: set = set(contract_components.keys())
+            file_to_owners: Dict[str, set] = {}
+            for comp_id, comp_meta in contract_components.items():
+                if not isinstance(comp_meta, dict):
+                    continue
+                owner_r = comp_meta.get("owner_role")
+                for fp in (comp_meta.get("files") or []):
+                    nf = _norm_ref(fp)
+                    if nf:
+                        valid_component_refs.add(nf)
+                        if owner_r:
+                            file_to_owners.setdefault(nf, set()).add(owner_r)
+            for fp in list(v_crit_eval.get("expected_files") or []) + list(expected_files or []):
+                nf = _norm_ref(fp)
+                if nf:
+                    valid_component_refs.add(nf)
+
             for c in collective_contribs:
                 if not isinstance(c, dict):
                     continue
@@ -668,10 +689,10 @@ class CallMeInterface:
                 if role_c not in known_roles:
                     continue
                 targets_c = [t for t in (c.get("target_roles") or []) if t]
-                affects_c = [a for a in (c.get("affects_components") or []) if a]
+                affects_c = [_norm_ref(a) for a in (c.get("affects_components") or []) if _norm_ref(a)]
                 if targets_c and not any(t in known_roles for t in targets_c):
                     continue
-                if affects_c and not any(a in contract_components for a in affects_c):
+                if affects_c and not any(a in valid_component_refs for a in affects_c):
                     continue
                 if not targets_c and not affects_c and topic_c.lower() in _TOKEN_TOPICS:
                     continue
@@ -723,6 +744,9 @@ class CallMeInterface:
                         owner = (contract_components.get(comp_name) or {}).get("owner_role")
                         if owner and owner != c_role and owner in known_roles:
                             mandatory_recipients.add(owner)
+                        for f_owner in file_to_owners.get(_norm_ref(comp_name), set()):
+                            if f_owner and f_owner != c_role and f_owner in known_roles:
+                                mandatory_recipients.add(f_owner)
                     missing_deliv = sorted(r for r in mandatory_recipients if (cid, r) not in delivered_pairs)
                     if missing_deliv:
                         sync_failures.append(
