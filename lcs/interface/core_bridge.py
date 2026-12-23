@@ -17,10 +17,10 @@ import hashlib
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
-from .contract import TaskRequest, InvocationResponse, ConsentState
+from .contract import TaskRequest, InvocationResponse
 from ..hydration.models import HydratedCapability, ResourceUtilizationState
 from ..inventory.models import ResourceType
-from ..dependencies.graph import DependencyGraph, DependencyError
+from ..dependencies.graph import DependencyGraph
 from ..subagents.models import SubagentTask, SubagentExecutionResult
 from ..planning import (
     ExecutionPlan,
@@ -1443,6 +1443,7 @@ class LCSCoreBridge:
         revised_verification_commands: Optional[List[str]] = None,
         justification: str = "",
         shared_interfaces: Optional[List[Dict[str, Any]]] = None,
+        replacement_steps: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Controlled plan-to-execution reconciliation:
@@ -1589,6 +1590,67 @@ class LCSCoreBridge:
         plan_dict["carried_forward_steps"] = carried_forward
         plan_dict["invalidated_steps"] = invalidated_steps
 
+        # Optional adaptive capability replacement: validate new steps, record superseded steps,
+        # remove obsolete workflow obligations from the active revision while preserving history.
+        superseded_steps: List[Dict[str, Any]] = []
+        if replacement_steps is not None:
+            from ..intelligence.semantic_reasoner import SemanticReasoner as _SR
+            validated_new_steps: List[Dict[str, Any]] = []
+            for idx_rs, rs in enumerate(replacement_steps):
+                if not isinstance(rs, dict) or not rs.get("capability_urn"):
+                    return {"status": "RECONCILIATION_REJECTED", "error": "Each replacement step requires a capability_urn."}
+                r_urn = str(rs["capability_urn"]).strip()
+                inv_rec = self.ctx.inventory.get_by_urn(r_urn) if hasattr(self.ctx, "inventory") and self.ctx.inventory else None
+                if not inv_rec:
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Replacement capability '{r_urn}' not found in inventory."}
+                elig = _SR.assess_semantic_eligibility(
+                    name=inv_rec.name,
+                    description=inv_rec.description or "",
+                    instructions=inv_rec.raw_content or "",
+                    requirement_text=planned["objective"],
+                    objective=planned["objective"],
+                )
+                if not elig.eligible:
+                    return {"status": "RECONCILIATION_REJECTED", "error": f"Replacement capability '{r_urn}' failed eligibility: {elig.contradiction_reason}"}
+                new_sid = rs.get("step_id") or f"step-{idx_rs + 1}-{inv_rec.name}"
+                validated_new_steps.append({
+                    "step_id": new_sid,
+                    "step_index": idx_rs + 1,
+                    "capability_urn": r_urn,
+                    "name": inv_rec.name,
+                    "role": rs.get("role") or inv_rec.name,
+                    "agent_id": rs.get("agent_id") or rs.get("role") or inv_rec.name,
+                    "paired_skills": list(rs.get("paired_skills") or [r_urn]),
+                    "expected_deliverables": list(rs.get("expected_deliverables") or new_files),
+                    "verification_criteria": list(rs.get("verification_criteria") or []),
+                    "required_workflow_steps": list(rs.get("required_workflow_steps") or []),
+                    "required_resources": list(rs.get("required_resources") or []),
+                    "source_digest": getattr(inv_rec, "raw_content_digest", None),
+                })
+            if not validated_new_steps:
+                return {"status": "RECONCILIATION_REJECTED", "error": "replacement_steps cannot be empty."}
+            superseded_steps = [
+                {
+                    "step_id": s.get("step_id"),
+                    "capability_urn": s.get("capability_urn"),
+                    "required_workflow_steps": list(s.get("required_workflow_steps") or []),
+                }
+                for s in (plan_dict.get("steps") or [])
+                if isinstance(s, dict)
+            ]
+            old_step_ids = {s["step_id"] for s in superseded_steps if s.get("step_id")}
+            new_step_ids = {s["step_id"] for s in validated_new_steps}
+            for old_sid in old_step_ids:
+                if old_sid not in new_step_ids and old_sid not in invalidated_steps:
+                    invalidated_steps.append(old_sid)
+            plan_dict["steps"] = validated_new_steps
+            plan_dict["total_steps"] = len(validated_new_steps)
+            plan_dict["execution_waves"] = [[s["step_id"] for s in validated_new_steps]]
+            plan_dict["dag_edges"] = []
+            plan_dict["invalidated_steps"] = invalidated_steps
+            revisions[-1]["superseded_steps"] = superseded_steps
+            plan_dict["plan_revisions"] = revisions
+
         if revised_deliverables is not None:
             plan_dict["expected_deliverables"] = [
                 {
@@ -1638,6 +1700,8 @@ class LCSCoreBridge:
             "expected_files": new_files,
             "verification_commands": new_cmds,
             "contract_version": contract_mgr.version,
+            "superseded_steps": superseded_steps,
+            "invalidated_steps": invalidated_steps,
         }
 
     def record_step_execution(
@@ -1790,6 +1854,21 @@ class LCSCoreBridge:
             workspace_root=actual_ws,
             plan_dict=plan_dict,
         )
+        # Propagate authorized specialist substitution into project contract component ownership
+        # while preserving original_owner_role and substitution_reason for full auditability.
+        if substituted and substitution_reason and str(substitution_reason).strip():
+            try:
+                from ..sync.contract import ProjectContractManager as _PCM
+                _pcm = _PCM(actual_ws)
+                _comps = _pcm.contract.get("components") or {}
+                if step_id in _comps and isinstance(_comps[step_id], dict):
+                    _comps[step_id].setdefault("original_owner_role", _comps[step_id].get("owner_role"))
+                    _comps[step_id]["owner_role"] = actual_role
+                    _comps[step_id]["substitution_reason"] = substitution_reason.strip()
+                    _comps[step_id]["last_updated_at"] = record["recorded_at"]
+                    _pcm._save()
+            except Exception:
+                pass
         return {
             "status": "EXECUTION_RECORDED",
             "run_id": run_id,

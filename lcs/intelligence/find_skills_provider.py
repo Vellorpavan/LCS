@@ -58,6 +58,7 @@ _STOP_WORDS: Set[str] = {
     "a", "an", "the", "and", "or", "with", "for", "to", "of", "in", "on", "by",
     "into", "from", "using", "via", "that", "this", "is", "are", "be", "as",
     "our", "your", "my", "its", "their", "his", "her", "we", "you", "they",
+    "can", "could", "would", "should", "will", "may", "might", "want", "need", "please", "me", "let",
     "build", "create", "make", "write", "implement", "develop", "generate",
     "transform", "update", "add", "existing", "project", "new", "clean", "clear",
     "good", "best", "world", "class", "system", "tool", "app", "service",
@@ -259,7 +260,19 @@ def detect_skills_cli_environment(
 
 
 def generate_discovery_queries(requirement_text: str, objective: str = "") -> List[str]:
-    """Generates bounded, domain-general discovery queries from an uncovered requirement."""
+    """Generates bounded, domain-general discovery queries from an uncovered requirement.
+
+    Strips generic action verbs before constructing queries and prioritizes the
+    most specific multi-token domain queries before broader fallbacks so the
+    external discovery budget is not spent on generic verbs.
+    """
+    _generic_action_verbs = {
+        "configure", "create", "build", "implement", "setup", "set", "write",
+        "add", "make", "use", "fix", "update", "deploy", "run", "install",
+        "help", "manage", "enable", "handle", "generate", "develop", "design",
+        "check", "verify", "test", "ensure", "support", "author", "module",
+        "cluster",
+    }
     cleaned_req = re.sub(r"^\s*/?call-me\b[:\s]*", "", requirement_text or "", flags=re.IGNORECASE)
     cleaned_obj = re.sub(r"^\s*/?call-me\b[:\s]*", "", objective or "", flags=re.IGNORECASE)
     raw_tokens = [
@@ -267,25 +280,49 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         for t in re.split(r"[^A-Za-z0-9_+#.-]+", cleaned_req)
         if len(t) >= 2
     ]
-    core = [t for t in raw_tokens if t and t not in _STOP_WORDS and t != "call-me"]
+    non_stop = [t for t in raw_tokens if t and t not in _STOP_WORDS and t != "call-me"]
+    core = [t for t in non_stop if t not in _generic_action_verbs]
     if not core:
-        core = [
+        core = non_stop
+    if not core:
+        obj_tokens = [
             re.sub(r"\.(?:md|py|ts|tsx|js|json|yaml|yml|html|css|sh)$", "", t.lower())
             for t in re.split(r"[^A-Za-z0-9_+#.-]+", cleaned_obj)
             if len(t) >= 3 and t.lower() not in _STOP_WORDS and t.lower() != "call-me"
         ]
+        core = [t for t in obj_tokens if t not in _generic_action_verbs] or obj_tokens
+
+    # Reuse existing TECHNICAL_SYNONYMS for multi-strategy semantic query diversity
+    from ..inventory.hybrid_retrieval import TECHNICAL_SYNONYMS
+
+    syn_terms: List[str] = []
+    core_set = set(core)
+    for tok in core:
+        lookup = tok.replace("-", "") if tok in ("3-d", "2-d") else tok
+        for syn in TECHNICAL_SYNONYMS.get(lookup, [])[:2]:
+            syn_l = syn.lower().strip()
+            if syn_l and syn_l not in core_set and syn_l not in syn_terms:
+                syn_terms.append(syn_l)
+            if len(syn_terms) >= 3:
+                break
+        if len(syn_terms) >= 3:
+            break
 
     queries: List[str] = []
+    if len(core) >= 4:
+        queries.append(" ".join(core[:4]))
+    if len(core) >= 3:
+        queries.append(" ".join(core[:3]))
+    elif len(core) >= 2:
+        queries.append(" ".join(core[:2]))
     if core:
         queries.append(core[0])
-        if len(core) > 1:
-            queries.append(" ".join(core[:2]))
-        if len(core) > 2:
-            queries.append(" ".join(core[:3]))
     elif requirement_text.strip():
         queries.append(requirement_text.strip()[:40])
+    if syn_terms:
+        queries.append(" ".join(syn_terms[:3]))
 
-    # Deduplicate preserving order, max 3 queries per requirement
+    # Deduplicate preserving order, max 4 diverse queries per requirement
     seen: Set[str] = set()
     unique: List[str] = []
     for q in queries:
@@ -293,7 +330,7 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         if qn and qn not in seen:
             seen.add(qn)
             unique.append(qn)
-    return unique[:3]
+    return unique[:4]
 
 
 def parse_skills_find_output(stdout: str) -> List[ExternalSkillCandidate]:
@@ -362,7 +399,7 @@ def resolve_upstream_commit(
     return repo_url, ""
 
 
-def _default_fetch_skill_md(candidate: ExternalSkillCandidate) -> Tuple[str, str]:
+def _default_fetch_skill_md(candidate: ExternalSkillCandidate, timeout: float = 5.0) -> Tuple[str, str]:
     """Fetches upstream SKILL.md from immutable commit URL when pinned, else GitHub raw URLs."""
     ref = candidate.resolved_commit if _COMMIT_SHA_RE.match(candidate.resolved_commit or "") else None
     refs = [ref] if ref else ["main", "master"]
@@ -370,15 +407,108 @@ def _default_fetch_skill_md(candidate: ExternalSkillCandidate) -> Tuple[str, str
     for r in refs:
         urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/skills/{candidate.skill}/SKILL.md")
         urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/{candidate.skill}/SKILL.md")
+        urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/.claude/skills/{candidate.skill}/SKILL.md")
+        urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/.agents/skills/{candidate.skill}/SKILL.md")
+    req_timeout = max(1.0, min(5.0, float(timeout)))
     for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "CallMe-LCS/3.2"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 if resp.status == 200:
                     return resp.read().decode("utf-8", errors="replace"), url
         except Exception:
             continue
     return "", ""
+
+
+def _normalize_skill_digest(content: str) -> str:
+    """Computes a canonical SHA-256 digest over normalized SKILL.md text."""
+    return hashlib.sha256((content or "").strip().replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def _is_installed_duplicate(
+    candidate: ExternalSkillCandidate,
+    content: str,
+    md_url: str,
+    existing_inventory: Optional[Any],
+) -> Tuple[bool, str]:
+    """
+    Determines whether an external candidate is a genuine duplicate of an already-installed
+    capability using canonical source provenance or exact content digest — never name alone.
+    """
+    if existing_inventory is None or not hasattr(existing_inventory, "list_all"):
+        return False, ""
+
+    cand_spec = (candidate.package_spec or "").strip().lower()
+    cand_repo = (candidate.resolved_repo or f"{candidate.owner}/{candidate.repo}").strip().lower()
+    cand_commit = (candidate.resolved_commit or "").strip().lower()
+    cand_raw_digest = hashlib.sha256(content.encode("utf-8")).hexdigest() if content else ""
+    cand_norm_digest = _normalize_skill_digest(content) if content else ""
+    cand_url = (md_url or candidate.skills_sh_url or "").strip().lower()
+
+    for rec in existing_inventory.list_all():
+        prov = getattr(rec, "provenance", None)
+        rec_raw_content = getattr(rec, "raw_content", "") or ""
+        rec_source_path = getattr(prov, "source_path", None) or getattr(rec, "source_path", None)
+        rec_source_url = (
+            getattr(prov, "source_url", None)
+            or getattr(rec, "source_url", None)
+            or ""
+        ).strip().lower()
+        rec_manifest = getattr(rec, "manifest", None) or {}
+        if not isinstance(rec_manifest, dict):
+            rec_manifest = {}
+        rec_spec = str(
+            rec_manifest.get("package_spec")
+            or getattr(prov, "package_spec", "")
+            or ""
+        ).strip().lower()
+        rec_repo = str(
+            rec_manifest.get("resolved_repo")
+            or rec_manifest.get("source_repo")
+            or getattr(prov, "source_repo", "")
+            or ""
+        ).strip().lower()
+        rec_commit = str(
+            rec_manifest.get("resolved_commit")
+            or getattr(prov, "resolved_commit", "")
+            or ""
+        ).strip().lower()
+        rec_digest = str(
+            getattr(rec, "content_digest", None)
+            or getattr(rec, "source_digest", None)
+            or getattr(prov, "content_digest", None)
+            or ""
+        ).strip().lower()
+
+        # 1. Exact canonical source provenance match (spec / repo+skill / source URL)
+        if cand_spec and rec_spec and cand_spec == rec_spec:
+            if not (cand_commit and rec_commit) or cand_commit == rec_commit:
+                return True, f"Skill provenance '{candidate.package_spec}' already installed in inventory"
+        if cand_url and rec_source_url and cand_url == rec_source_url:
+            return True, f"Skill source URL '{md_url}' already installed in inventory"
+        if cand_repo and rec_repo and cand_repo == rec_repo and getattr(rec, "name", "").lower() == candidate.skill.lower():
+            if not (cand_commit and rec_commit) or cand_commit == rec_commit:
+                return True, f"Skill repository provenance '{cand_repo}@{candidate.skill}' already installed in inventory"
+
+        # 2. Exact content digest match (covers mirrors/aliases/forks with identical instructions)
+        if cand_norm_digest:
+            if rec_digest and rec_digest in (cand_raw_digest, cand_norm_digest):
+                return True, f"Identical SKILL.md content digest ({cand_norm_digest[:12]}) already installed"
+            if rec_raw_content:
+                rec_raw_d = hashlib.sha256(rec_raw_content.encode("utf-8")).hexdigest()
+                rec_norm_d = _normalize_skill_digest(rec_raw_content)
+                if cand_norm_digest == rec_norm_d or cand_raw_digest == rec_raw_d:
+                    return True, f"Identical SKILL.md content digest ({cand_norm_digest[:12]}) already installed"
+            if rec_source_path and os.path.isfile(str(rec_source_path)):
+                try:
+                    file_text = open(str(rec_source_path), "r", encoding="utf-8", errors="replace").read()
+                    if _normalize_skill_digest(file_text) == cand_norm_digest:
+                        return True, f"Identical SKILL.md content digest ({cand_norm_digest[:12]}) already installed at '{rec_source_path}'"
+                except OSError:
+                    pass
+
+    return False, ""
 
 
 def evaluate_candidate(
@@ -387,6 +517,7 @@ def evaluate_candidate(
     existing_inventory: Optional[Any] = None,
     trusted_owners: Optional[Set[str]] = None,
     fetch_skill_md_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
+    fetch_timeout: float = 5.0,
 ) -> ExternalSkillCandidate:
     """
     Evaluates an external skill candidate on semantic relevance, SKILL.md content,
@@ -395,17 +526,17 @@ def evaluate_candidate(
     trusted = trusted_owners if trusted_owners is not None else DEFAULT_TRUSTED_OWNERS
     candidate.is_trusted_source = candidate.owner.lower() in {o.lower() for o in trusted}
 
-    # Check duplication against installed inventory
-    if existing_inventory is not None and hasattr(existing_inventory, "list_all"):
-        existing_names = {getattr(r, "name", "").lower() for r in existing_inventory.list_all()}
-        if candidate.skill.lower() in existing_names:
-            candidate.is_duplicate = True
-            candidate.rejection_reason = f"Skill '{candidate.skill}' already installed in inventory"
-
-    fetcher = fetch_skill_md_fn or _default_fetch_skill_md
+    # Always fetch and inspect actual SKILL.md before duplicate or relevance decisions.
+    fetcher = fetch_skill_md_fn or (lambda c: _default_fetch_skill_md(c, timeout=fetch_timeout))
     content, md_url = fetcher(candidate)
     candidate.skill_md_content = content
     candidate.skill_md_url = md_url
+
+    # Canonical provenance/content duplicate check (never name-only)
+    is_dup, dup_reason = _is_installed_duplicate(candidate, content, md_url, existing_inventory)
+    if is_dup:
+        candidate.is_duplicate = True
+        candidate.rejection_reason = dup_reason
 
     # Security / governance safety scan on SKILL.md
     if content:
@@ -420,13 +551,46 @@ def evaluate_candidate(
     if not candidate.is_safe:
         candidate.rejection_reason = f"Security/governance rejection: {'; '.join(candidate.safety_issues)}"
 
-    # Generalized semantic eligibility gate (before ranking; popularity never rescues ineligible candidates)
+    # Distinguish unavailable upstream SKILL.md from genuine functional rejection; never qualify unread instructions.
+    if not content:
+        candidate.relevance_score = 0.0
+        if not candidate.rejection_reason:
+            candidate.rejection_reason = (
+                f"Source SKILL.md unavailable (could not fetch from "
+                f"{candidate.owner}/{candidate.repo}@{candidate.skill})"
+            )
+        return candidate
+
+    # Generalized semantic eligibility gate (before ranking; popularity never rescues ineligible candidates).
+    # Extract YAML frontmatter description so external and local skills undergo identical qualification.
     from .semantic_reasoner import SemanticReasoner
+    extracted_desc = ""
+    if content:
+        fm_match = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
+        if fm_match:
+            fm_body = fm_match.group(1)
+            d_match = re.search(r"^description:\s*(.+)$", fm_body, re.MULTILINE)
+            if d_match:
+                raw_d = d_match.group(1).strip()
+                if raw_d in (">", "|", ">-", "|-"):
+                    lines_after = fm_body[d_match.end():].splitlines()
+                    folded = []
+                    for ln in lines_after:
+                        if ln and (ln[0] in (" ", "\t")):
+                            folded.append(ln.strip())
+                        elif not ln.strip():
+                            continue
+                        else:
+                            break
+                    extracted_desc = " ".join(folded).strip()
+                else:
+                    extracted_desc = raw_d.strip().strip("\"'")
     elig = SemanticReasoner.assess_semantic_eligibility(
         name=candidate.skill,
-        description="",
+        description=extracted_desc,
         instructions=content,
         requirement_text=requirement_text,
+        objective=requirement_text,
     )
     if not elig.eligible:
         candidate.relevance_score = 0.0
@@ -473,6 +637,10 @@ class FindSkillsAcquisitionCoordinator:
         fetch_skill_md_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
         resolve_commit_fn: Optional[Callable[[ExternalSkillCandidate], Tuple[str, str]]] = None,
         require_pinned_commit: bool = True,
+        search_timeout: Optional[float] = None,
+        discovery_budget_seconds: Optional[float] = None,
+        search_retries: int = 1,
+        progress_callback: Optional[Callable[[str], None]] = None,
     ):
         self.policy = policy or AcquisitionPolicy.resolve()
         self.trusted_owners = trusted_owners if trusted_owners is not None else set(DEFAULT_TRUSTED_OWNERS)
@@ -483,6 +651,18 @@ class FindSkillsAcquisitionCoordinator:
         self.fetch_skill_md_fn = fetch_skill_md_fn
         self.resolve_commit_fn = resolve_commit_fn
         self.require_pinned_commit = require_pinned_commit
+        try:
+            env_timeout = float(os.environ.get("LCS_FIND_SKILLS_TIMEOUT", "15"))
+        except (TypeError, ValueError):
+            env_timeout = 15.0
+        try:
+            env_budget = float(os.environ.get("LCS_FIND_SKILLS_BUDGET_SECONDS", "45"))
+        except (TypeError, ValueError):
+            env_budget = 45.0
+        self.search_timeout = max(1.0, float(search_timeout if search_timeout is not None else env_timeout))
+        self.discovery_budget_seconds = max(1.0, float(discovery_budget_seconds if discovery_budget_seconds is not None else env_budget))
+        self.search_retries = max(0, int(search_retries))
+        self.progress_callback = progress_callback
 
     def _run_skills_cli(self, args: List[str], cwd: str, timeout: int = 45) -> subprocess.CompletedProcess:
         env = dict(os.environ)
@@ -495,6 +675,8 @@ class FindSkillsAcquisitionCoordinator:
             "env": env,
             "capture_output": True,
             "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
             "timeout": timeout,
         }
         if self.run_fn is subprocess.run:
@@ -605,6 +787,29 @@ class FindSkillsAcquisitionCoordinator:
             abs_ws = os.path.realpath(workspace_root)
             raw_skill_dir = os.path.join(abs_ws, ".agents", "skills", candidate.skill)
             preexisting_skill_dir = os.path.exists(raw_skill_dir) or os.path.islink(raw_skill_dir)
+            if preexisting_skill_dir and not os.path.islink(raw_skill_dir):
+                existing_md = os.path.join(raw_skill_dir, "SKILL.md")
+                if os.path.isfile(existing_md) and candidate.skill_md_content:
+                    try:
+                        existing_text = open(existing_md, "r", encoding="utf-8", errors="replace").read()
+                    except OSError:
+                        existing_text = ""
+                    if existing_text and _normalize_skill_digest(existing_text) != _normalize_skill_digest(candidate.skill_md_content):
+                        return AcquisitionReceipt(
+                            package_spec=candidate.package_spec,
+                            skill_name=candidate.skill,
+                            source_url=candidate.skills_sh_url,
+                            policy=self.policy.value,
+                            authorization_decision="COLLISION",
+                            command=cmd,
+                            resolved_repo=candidate.resolved_repo or None,
+                            resolved_commit=candidate.resolved_commit or None,
+                            scope=scope,
+                            error=(
+                                f"Same-name directory '.agents/skills/{candidate.skill}' already exists with "
+                                f"different content digest; refusing overwrite to prevent collision"
+                            ),
+                        )
             lock_path = os.path.join(abs_ws, "skills-lock.json")
             preexisting_lockfile = os.path.exists(lock_path)
 
@@ -873,6 +1078,8 @@ class FindSkillsAcquisitionCoordinator:
             "acquired_skills": [],
             "bootstrap_receipt": None,
             "status": "NO_ACTION",
+            "discovery_timed_out": False,
+            "recovery_action": None,
             "latency_ms": 0.0,
         }
 
@@ -922,49 +1129,117 @@ class FindSkillsAcquisitionCoordinator:
             queries = generate_discovery_queries(req_text, objective)
             found_for_gap = False
 
+            pending_queries: List[str] = []
             for q in queries:
-                if q in seen_queries or iterations >= self.max_iterations:
+                if q in seen_queries or (iterations + len(pending_queries)) >= self.max_iterations:
                     continue
                 seen_queries.add(q)
-                iterations += 1
-                report["queries_executed"].append(q)
+                pending_queries.append(q)
+            if not pending_queries:
+                continue
 
+            if (time.perf_counter() - t_start) >= self.discovery_budget_seconds:
+                report["discovery_timed_out"] = True
+                report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
+                break
+
+            def _run_one_query(q_text: str) -> Tuple[str, Any, Optional[Exception], bool]:
+                last_e: Optional[Exception] = None
+                timed_out = False
+                for attempt in range(self.search_retries + 1):
+                    rem = self.discovery_budget_seconds - (time.perf_counter() - t_start)
+                    if rem <= 0.1:
+                        return q_text, None, None, True
+                    call_to = min(self.search_timeout, rem)
+                    try:
+                        p = self._run_skills_cli(["find", q_text], cwd=workspace_root, timeout=call_to)
+                        return q_text, p, None, False
+                    except subprocess.TimeoutExpired as exc:
+                        last_e = exc
+                        timed_out = True
+                        if attempt >= self.search_retries:
+                            return q_text, None, last_e, True
+                    except KeyboardInterrupt:
+                        raise
+                    except Exception as exc:
+                        return q_text, None, exc, False
+                return q_text, None, last_e, timed_out
+
+            iterations += len(pending_queries)
+            report["queries_executed"].extend(pending_queries)
+            if self.progress_callback is not None:
+                self.progress_callback(
+                    f"Searching external Find Skills concurrently ({len(pending_queries)} queries): {', '.join(pending_queries)}"
+                )
+
+            query_results: List[Tuple[str, Any, Optional[Exception], bool]] = []
+            if len(pending_queries) > 1:
+                from concurrent.futures import ThreadPoolExecutor
                 try:
-                    proc = self._run_skills_cli(["find", q], cwd=workspace_root, timeout=30)
-                except Exception as exc:
-                    report["rejected_candidates"].append({"query": q, "reason": f"Search failed: {exc}"})
-                    continue
+                    with ThreadPoolExecutor(max_workers=min(3, len(pending_queries))) as ex:
+                        query_results = list(ex.map(_run_one_query, pending_queries))
+                except KeyboardInterrupt:
+                    report["status"] = "CANCELLED"
+                    report["recovery_action"] = "External discovery cancelled; local inventory preserved and unresolved gaps remain blocked."
+                    report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                    return report
+            else:
+                try:
+                    query_results = [_run_one_query(pending_queries[0])]
+                except KeyboardInterrupt:
+                    report["status"] = "CANCELLED"
+                    report["recovery_action"] = "External discovery cancelled; local inventory preserved and unresolved gaps remain blocked."
+                    report["latency_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                    return report
 
+            # Deterministically merge and deduplicate candidates across parallel queries
+            merged_raw_cands: List[ExternalSkillCandidate] = []
+            seen_raw_specs: Set[str] = set()
+            for q_text, proc, last_exc, timed_out in query_results:
+                if timed_out:
+                    report["discovery_timed_out"] = True
+                    report["recovery_action"] = "External discovery timed out; local inventory preserved and unresolved gaps remain blocked."
+                if last_exc is not None or proc is None:
+                    if last_exc is not None:
+                        report["rejected_candidates"].append({"query": q_text, "reason": f"Search failed: {last_exc}"})
+                    continue
                 if proc.returncode != 0:
-                    report["rejected_candidates"].append({"query": q, "reason": f"npx skills find exited {proc.returncode}"})
+                    report["rejected_candidates"].append({"query": q_text, "reason": f"npx skills find exited {proc.returncode}"})
                     continue
+                for c in parse_skills_find_output(proc.stdout):
+                    if c.package_spec not in seen_raw_specs:
+                        seen_raw_specs.add(c.package_spec)
+                        merged_raw_cands.append(c)
 
-                raw_cands = parse_skills_find_output(proc.stdout)
-                evaluated: List[ExternalSkillCandidate] = []
-                for c in raw_cands[:5]:
-                    ev = evaluate_candidate(
-                        c,
-                        req_text,
-                        existing_inventory=inventory,
-                        trusted_owners=self.trusted_owners,
-                        fetch_skill_md_fn=self.fetch_skill_md_fn,
-                    )
-                    report["candidates_evaluated"].append(ev.to_dict())
-                    if ev.is_safe and not ev.is_duplicate and ev.relevance_score >= 20.0:
-                        evaluated.append(ev)
-                    else:
-                        report["rejected_candidates"].append({
-                            "package_spec": ev.package_spec,
-                            "reason": ev.rejection_reason or "Below relevance/safety threshold",
-                        })
-
-                if self.policy == AcquisitionPolicy.TRUSTED_AUTO and approval_callback is None:
-                    evaluated.sort(key=lambda x: (x.is_trusted_source, x.relevance_score), reverse=True)
+            evaluated: List[ExternalSkillCandidate] = []
+            for c in merged_raw_cands[:8]:
+                rem_eval = self.discovery_budget_seconds - (time.perf_counter() - t_start)
+                if rem_eval <= 0.1:
+                    report["discovery_timed_out"] = True
+                    report["recovery_action"] = "External discovery budget exhausted; local inventory preserved and unresolved gaps remain blocked."
+                    break
+                ev = evaluate_candidate(
+                    c,
+                    req_text,
+                    existing_inventory=inventory,
+                    trusted_owners=self.trusted_owners,
+                    fetch_skill_md_fn=self.fetch_skill_md_fn,
+                    fetch_timeout=min(5.0, rem_eval),
+                )
+                report["candidates_evaluated"].append(ev.to_dict())
+                if ev.is_safe and not ev.is_duplicate and ev.relevance_score >= 20.0:
+                    evaluated.append(ev)
                 else:
-                    evaluated.sort(key=lambda x: x.relevance_score, reverse=True)
-                if not evaluated:
-                    continue
+                    report["rejected_candidates"].append({
+                        "package_spec": ev.package_spec,
+                        "reason": ev.rejection_reason or "Below relevance/safety threshold",
+                    })
 
+            if self.policy == AcquisitionPolicy.TRUSTED_AUTO and approval_callback is None:
+                evaluated.sort(key=lambda x: (x.is_trusted_source, x.relevance_score), reverse=True)
+            else:
+                evaluated.sort(key=lambda x: x.relevance_score, reverse=True)
+            if evaluated:
                 for best in evaluated[:3]:
                     if best.package_spec in acquired_specs:
                         continue
@@ -982,8 +1257,6 @@ class FindSkillsAcquisitionCoordinator:
                         report["status"] = receipt.authorization_decision
                         found_for_gap = True
                         break
-                if found_for_gap:
-                    break
 
             if not found_for_gap and report["status"] == "NO_ACTION":
                 report["status"] = "NO_SUITABLE_CANDIDATE"

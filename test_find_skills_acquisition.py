@@ -212,10 +212,40 @@ def test_d8_installation_failure_recorded(tmp_path):
 
 
 def test_d9_duplicate_and_d10_recursive_loop_bounded(tmp_path):
-    inv = _DummyInventory([_make_record("create-readme"), _make_record("find-skills")])
-    cand = ExternalSkillCandidate(owner="github", repo="awesome-copilot", skill="create-readme")
-    ev = evaluate_candidate(cand, "Create README", existing_inventory=inv, fetch_skill_md_fn=lambda _: ("# Create README", ""))
-    assert ev.is_duplicate is True
+    # Name-only collision with different/unprovenanced content is NOT a duplicate
+    existing_rec = _make_record("create-readme")
+    existing_rec.raw_content = "---\nname: create-readme\ndescription: Legacy Grafana observability README\n---\n# Grafana README\n"
+    existing_rec.manifest = {"package_spec": "other/obs-repo@create-readme"}
+    inv = _DummyInventory([existing_rec, _make_record("find-skills")])
+
+    cand_diff = ExternalSkillCandidate(owner="github", repo="awesome-copilot", skill="create-readme")
+    ev_diff = evaluate_candidate(
+        cand_diff,
+        "Create README",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: ("---\nname: create-readme\ndescription: Creates project README documentation\n---\n# Create README\n", "https://raw.githubusercontent.com/github/awesome-copilot/main/create-readme/SKILL.md"),
+    )
+    assert ev_diff.is_duplicate is False
+
+    # Genuine duplicate: matching content digest (alias/mirror)
+    cand_alias = ExternalSkillCandidate(owner="mirror", repo="skills-fork", skill="readme-alias")
+    ev_alias = evaluate_candidate(
+        cand_alias,
+        "Create README",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: (existing_rec.raw_content, "https://raw.githubusercontent.com/mirror/skills-fork/main/readme-alias/SKILL.md"),
+    )
+    assert ev_alias.is_duplicate is True
+
+    # Genuine duplicate: matching canonical provenance (package_spec)
+    cand_prov = ExternalSkillCandidate(owner="other", repo="obs-repo", skill="create-readme")
+    ev_prov = evaluate_candidate(
+        cand_prov,
+        "Create README",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: ("---\nname: create-readme\ndescription: Updated wording\n---\n# Different\n", ""),
+    )
+    assert ev_prov.is_duplicate is True
 
     # Loop bound test: 5 gaps must not exceed max_iterations=2
     calls = []
@@ -230,6 +260,49 @@ def test_d9_duplicate_and_d10_recursive_loop_bounded(tmp_path):
     res = coord.resolve_gaps("multi gap", gaps, inv, str(tmp_path))
     assert len(res["queries_executed"]) <= 2
     assert len(calls) <= 2
+
+
+def test_universal_identity_similar_desc_and_install_collision(tmp_path):
+    """Verifies similar descriptions alone are not duplicates and install collisions refuse overwrite."""
+    existing_rec = _make_record("weather-panel")
+    existing_rec.raw_content = "---\nname: weather-panel\ndescription: Builds interactive web charts and dashboards.\n---\n# Weather Panel\nUse D3 for temperature charts.\n"
+    existing_rec.manifest = {"package_spec": "acme/weather@weather-panel"}
+    inv = _DummyInventory([existing_rec])
+
+    # Different source + different instructions + very similar description -> NOT a duplicate
+    cand_sim = ExternalSkillCandidate(owner="other", repo="charts", skill="weather-panel")
+    ev_sim = evaluate_candidate(
+        cand_sim,
+        "Build interactive web charts and dashboards",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: (
+            "---\nname: weather-panel\ndescription: Builds interactive web charts and dashboards.\n---\n# Chart Panel\nUse SVG for responsive metrics.\n",
+            "https://raw.githubusercontent.com/other/charts/main/weather-panel/SKILL.md",
+        ),
+    )
+    assert ev_sim.is_duplicate is False
+
+    # Same-name collision on disk with different content digest must refuse overwrite
+    ws = tmp_path / "ws"
+    existing_dir = ws / ".agents" / "skills" / "weather-panel"
+    existing_dir.mkdir(parents=True)
+    existing_md = existing_dir / "SKILL.md"
+    existing_md.write_text("# Original Local Skill\nDo not overwrite.\n", encoding="utf-8")
+
+    cand_col = ExternalSkillCandidate(owner="other", repo="charts", skill="weather-panel")
+    cand_col.skill_md_content = "# Completely Different External Skill\n"
+    cand_col.resolved_repo = "other/charts"
+    cand_col.resolved_commit = "a" * 40
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.TRUSTED_AUTO,
+        trusted_owners={"other"},
+        resolve_commit_fn=lambda c: ("other/charts", "a" * 40),
+        which_fn=lambda x: f"/usr/bin/{x}",
+        run_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="v24.13.1\n", stderr=""),
+    )
+    rec = coord.acquire_candidate(cand_col, str(ws), approved=True)
+    assert rec.authorization_decision == "COLLISION"
+    assert "Do not overwrite." in existing_md.read_text(encoding="utf-8")
 
 
 def test_d11_same_invocation_refresh_hydration_and_replan(tmp_path):
@@ -587,5 +660,230 @@ def test_audit_fulfillment_and_stale_receipt_on_changed_artifact(tmp_path, monke
         assert "python_cli.py" in stale_rec["drifted_files"]
         assert stale_rec["objective_fulfilled"] is False
         assert stale_rec["fulfillment_status"] == "UNFULFILLED"
+
+
+def test_find_skills_bounded_timeout_and_graceful_recovery(tmp_path):
+    """External Find Skills timeouts must abort cleanly without fabricating expertise or fulfilling gaps."""
+    from lcs.intelligence.find_skills_provider import FindSkillsAcquisitionCoordinator, AcquisitionPolicy
+
+    calls = []
+    progress_msgs = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs.get("timeout")))
+        if cmd[1:] == ["--version"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="v22.20.0\n", stderr="")
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 15))
+
+    class FakeGap:
+        requirement_text = "Configure SAP S/4HANA ABAP payroll ledger"
+        discovery_query = "sap abap payroll"
+
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.TRUSTED_AUTO,
+        max_iterations=2,
+        search_timeout=5.0,
+        discovery_budget_seconds=10.0,
+        search_retries=1,
+        run_fn=fake_run,
+        which_fn=lambda name: f"/usr/bin/{name}",
+        progress_callback=progress_msgs.append,
+    )
+    inv = type("Inv", (), {"total_count": 0, "list_all": lambda self: []})()
+    report = coord.resolve_gaps(
+        gaps=[FakeGap()],
+        objective="Configure SAP S/4HANA ABAP payroll ledger",
+        workspace_root=str(tmp_path),
+        inventory=inv,
+    )
+    assert report["discovery_timed_out"] is True
+    assert report["acquired_skills"] == []
+    assert "timed out" in (report["recovery_action"] or "").lower()
+    assert len(progress_msgs) >= 1
+    assert any("TimeoutExpired" in str(r) or "timed out" in str(r).lower() for r in report["rejected_candidates"])
+
+
+def test_generate_discovery_queries_prioritizes_domain_terms_over_action_verbs():
+    from lcs.intelligence.find_skills_provider import generate_discovery_queries
+
+    qs = generate_discovery_queries("Configure Terraform AWS EKS cluster ingress module")
+    assert qs[0] == "terraform aws eks ingress"
+    assert qs[1] == "terraform aws eks"
+    assert qs[2] == "terraform"
+    assert all("configure" not in q for q in qs)
+
+    qs_3d = generate_discovery_queries("you can build a 3-D shopping website")
+    assert qs_3d[0] == "3-d shopping website"
+    assert all("can" not in q.split() for q in qs_3d)
+
+
+def test_external_and_local_qualification_parity_and_mockup_rejection():
+    from lcs.intelligence.find_skills_provider import ExternalSkillCandidate, evaluate_candidate
+    from lcs.intelligence.semantic_reasoner import SemanticReasoner
+
+    mockup_md = (
+        "---\n"
+        "name: packaging-mockups\n"
+        'description: "Make realistic 3D packaging mockups from a brand\'s website, for ads, pitch decks and packaging decisions. Runs on the Hypesonic MCP."\n'
+        "---\n"
+        "# Packaging mockups\n"
+        "Generates 12 static product-shot pictures at 4:5.\n"
+    )
+    cand = ExternalSkillCandidate(owner="hypesonic-com", repo="playbooks", skill="packaging-mockups", installs=2)
+    res = evaluate_candidate(
+        cand,
+        "you can build a 3-D shopping website",
+        fetch_skill_md_fn=lambda c: (mockup_md, "https://example.invalid/SKILL.md"),
+    )
+    assert res.relevance_score == 0.0
+    assert res.rejection_reason is not None
+    assert "mockup" in res.rejection_reason.lower()
+
+    # Exact parity with local qualification on identical SKILL.md
+    local_v = SemanticReasoner.assess_semantic_eligibility(
+        name="packaging-mockups",
+        description="Make realistic 3D packaging mockups from a brand's website, for ads, pitch decks and packaging decisions. Runs on the Hypesonic MCP.",
+        instructions=mockup_md,
+        requirement_text="you can build a 3-D shopping website",
+        objective="you can build a 3-D shopping website",
+    )
+    assert not local_v.eligible
+    assert local_v.purpose_alignment == "output_modality_mismatch"
+
+    # Genuinely applicable skill qualifies regardless of obscure name
+    good_md = (
+        "---\n"
+        "name: zzz-obscure-helper\n"
+        'description: "Build interactive 3D shopping websites and WebGL storefront catalogs with cart state."\n'
+        "---\n"
+        "# Storefront builder\n"
+        "Builds Three.js interactive shopping websites with product catalog and cart.\n"
+    )
+    good_cand = ExternalSkillCandidate(owner="vercel-labs", repo="web3d", skill="zzz-obscure-helper", installs=50)
+    good_res = evaluate_candidate(
+        good_cand,
+        "you can build a 3-D shopping website",
+        fetch_skill_md_fn=lambda c: (good_md, "https://example.invalid/good/SKILL.md"),
+    )
+    assert good_res.relevance_score > 0.0
+    assert good_res.rejection_reason is None
+
+    # Missing/malformed description cannot bypass qualification for unrelated content
+    bad_md = "Just some random notes about cooking pasta and boiling water."
+    bad_cand = ExternalSkillCandidate(owner="acme", repo="notes", skill="pasta-notes", installs=1)
+    bad_res = evaluate_candidate(
+        bad_cand,
+        "you can build a 3-D shopping website",
+        fetch_skill_md_fn=lambda c: (bad_md, "https://example.invalid/bad/SKILL.md"),
+    )
+    assert bad_res.relevance_score == 0.0
+    assert bad_res.rejection_reason is not None
+
+
+def test_multi_strategy_synonym_queries_across_domains():
+    from lcs.intelligence.find_skills_provider import generate_discovery_queries
+
+    qs_3d = generate_discovery_queries("you can build a 3-D shopping website")
+    assert qs_3d[0] == "3-d shopping website"
+    assert len(qs_3d) >= 3
+    # Synonym-expanded query includes equivalent terminology beyond raw token truncation
+    assert any(tok in " ".join(qs_3d[1:]) for tok in ("webgl", "threejs", "three-dimensional"))
+
+    qs_docs = generate_discovery_queries("Create concise operator documentation")
+    assert len(qs_docs) >= 2
+    assert any(tok in " ".join(qs_docs) for tok in ("docs", "readme", "documentation"))
+
+    qs_infra = generate_discovery_queries("Configure Terraform AWS EKS cluster ingress module")
+    assert qs_infra[0] == "terraform aws eks ingress"
+    assert len(qs_infra) <= 4
+
+
+def test_parallel_external_discovery_executes_concurrently_and_deduplicates(tmp_path):
+    import threading
+    import time
+    from lcs.intelligence.find_skills_provider import AcquisitionPolicy, FindSkillsAcquisitionCoordinator
+
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fake_run(cmd, **kwargs):
+        nonlocal active, max_active
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="v24.13.1\n", stderr="")
+        if "find" in cmd:
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.15)
+            with lock:
+                active -= 1
+            out = "vercel-labs/web3d@threejs-shop 100 installs\nhttps://skills.sh/vercel-labs/web3d/threejs-shop\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    class FakeGap:
+        requirement_text = "you can build a 3-D shopping website"
+        discovery_query = "3-d shopping website"
+
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.ASK,
+        max_iterations=4,
+        search_timeout=5.0,
+        discovery_budget_seconds=10.0,
+        run_fn=fake_run,
+        which_fn=lambda name: f"/usr/bin/{name}",
+        fetch_skill_md_fn=lambda c: (
+            "---\nname: threejs-shop\ndescription: \"Build interactive 3D shopping websites with Three.js.\"\n---\n# Three.js Shop\n",
+            "https://example.invalid/SKILL.md",
+        ),
+    )
+    inv = type("Inv", (), {"total_count": 0, "list_all": lambda self: []})()
+    report = coord.resolve_gaps(
+        gaps=[FakeGap()],
+        objective="you can build a 3-D shopping website",
+        workspace_root=str(tmp_path),
+        inventory=inv,
+    )
+    assert len(report["queries_executed"]) >= 2
+    assert max_active >= 2, f"Expected concurrent discovery execution, observed max_active={max_active}"
+    # Duplicate candidate across parallel queries must be evaluated only once
+    assert len(report["candidates_evaluated"]) == 1
+    assert report["status"] == "APPROVAL_REQUIRED"
+
+
+def test_capability_profile_ignores_code_fences_and_pure_markdown_links():
+    from types import SimpleNamespace
+    from lcs.intelligence.capability_profile import extract_capability_profile
+
+    raw = (
+        "---\nname: sample-doc-skill\ndescription: Author clear docs.\n---\n"
+        "## Workflow\n"
+        "1. Audit public interfaces before writing.\n"
+        "- [Advanced Tutorial: Add Authentication](link)\n"
+        "- [Reference: Full API Docs](https://example.invalid/api)\n"
+        "```markdown\n"
+        "### Step 1: Set up your project\n"
+        "### Step 2: Install dependencies\n"
+        "```\n"
+        "2. Verify examples execute cleanly.\n"
+    )
+    rec = SimpleNamespace(
+        urn="urn:lcs:skill:test:sample-doc-skill",
+        name="sample-doc-skill",
+        resource_type=SimpleNamespace(value="SKILL"),
+        description="Author clear docs.",
+        raw_content=raw,
+        tags=[],
+        categories=[],
+        provenance=None,
+        execution_requirements=None,
+        security_flags=[],
+    )
+    prof = extract_capability_profile(rec)
+    assert "Audit public interfaces before writing." in prof.workflow_steps
+    assert "Verify examples execute cleanly." in prof.workflow_steps
+    assert all("](link)" not in s and "https://example.invalid" not in s for s in prof.workflow_steps)
+    assert all("Set up your project" not in s and "Install dependencies" not in s for s in prof.workflow_steps)
 
 

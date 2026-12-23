@@ -25,7 +25,6 @@ import re
 import time
 import json
 import uuid
-import stat
 import errno
 import signal
 import hashlib
@@ -33,12 +32,11 @@ import sqlite3
 import datetime
 import subprocess
 import threading
-import queue
 import urllib.parse
 import urllib.request
 from enum import Enum
 from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Any, Optional, Tuple, Set, Union
+from typing import Dict, List, Any, Optional, Tuple, Set
 
 # Frozen module safe imports
 from capability_planning_v1 import (

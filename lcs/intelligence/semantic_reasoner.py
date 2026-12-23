@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -25,6 +26,7 @@ from ..inventory.hybrid_retrieval import (
     STOPWORDS,
     TECH_SHORT_TOKENS,
     TECHNICAL_SYNONYMS,
+    normalize_tech_hyphens,
     stem_token,
 )
 from ..inventory.models import ResourceType
@@ -108,7 +110,8 @@ class SemanticReasoningResult:
 
 
 def _extract_keywords(text: str) -> List[str]:
-    tokens = re.split(r"[^a-zA-Z0-9_\-]+", text.lower())
+    norm_text = normalize_tech_hyphens(text.lower())
+    tokens = re.split(r"[^a-zA-Z0-9_\-]+", norm_text)
     out = []
     for t in tokens:
         if not t:
@@ -222,8 +225,14 @@ class SemanticReasoner:
                 else:
                     clauses.append(part)
 
-        # Deduplicate while preserving order
-        reqs: List[RequirementItem] = []
+        # Deduplicate while preserving order, excluding pure filesystem-destination clauses
+        # when substantive functional clauses exist (preserving the path in the objective).
+        _fs_dest_re = re.compile(
+            r"^(?:create|make|put|place|save|store|output)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:folder|directory|dir|subdirectory|subdir)\b"
+            r"(?=.*(?:\bnamed\b|\bname\s+(?:as|it)\b|\bcalled\b|\bin\s+this\s+project\b|\bunder\b|\bat\b))",
+            re.IGNORECASE,
+        )
+        raw_reqs: List[Tuple[str, List[str]]] = []
         seen_texts: Set[str] = set()
         for c in clauses:
             norm = c.lower().strip(" .")
@@ -233,14 +242,19 @@ class SemanticReasoner:
             if not kws:
                 continue
             seen_texts.add(norm)
-            reqs.append(
-                RequirementItem(
-                    id=f"req-item-{len(reqs) + 1}",
-                    text=c.strip(" ."),
-                    kind="explicit",
-                    keywords=kws,
-                )
+            raw_reqs.append((c.strip(" ."), kws))
+
+        non_dest_reqs = [(txt, kws) for txt, kws in raw_reqs if not _fs_dest_re.search(txt)]
+        selected_reqs = non_dest_reqs if non_dest_reqs else raw_reqs
+        reqs: List[RequirementItem] = [
+            RequirementItem(
+                id=f"req-item-{idx + 1}",
+                text=txt,
+                kind="explicit",
+                keywords=kws,
             )
+            for idx, (txt, kws) in enumerate(selected_reqs)
+        ]
 
         if not reqs:
             reqs.append(
@@ -508,6 +522,7 @@ class SemanticReasoner:
         _generic_overlap_stop = cls._ELIGIBILITY_GENERIC_WORDS | {
             "review", "reviewer", "evaluation", "evaluate", "evidence", "pipeline",
             "audit", "check", "quality", "coverage", "analysis", "analyze", "best", "practices",
+            "web", "website", "native", "platform", "platforms",
         }
 
         best_agent = None
@@ -547,6 +562,18 @@ class SemanticReasoner:
                 if not (name_contradictory & req_toks_ctx):
                     continue
                 if "rust" in name_contradictory and not any(a in f"{req_lower} {skill_ctx_lower}" for a in ("cargo", "rustc", "crate", "clippy", "cargo.toml")):
+                    continue
+
+            m_name_anchors = [
+                t for t in m_name_tokens
+                if len(t) >= 2 and t not in _role_suffixes and t not in _generic_overlap_stop
+            ]
+            if m_name_anchors:
+                _anchor_supported = any(
+                    a in q_exp or a in skill_ctx_lower or any(s in q_exp for s in TECHNICAL_SYNONYMS.get(a, []))
+                    for a in m_name_anchors
+                )
+                if not _anchor_supported:
                     continue
 
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())
@@ -589,6 +616,8 @@ class SemanticReasoner:
         "patterns", "service", "module", "system", "app", "application", "workflow",
         "pipeline", "tool", "tools", "plugin", "builder", "writer", "author",
         "synthesizer", "analyzer", "review", "audit", "best", "practices",
+        "agency", "developer", "engineer", "specialist", "architect", "designer",
+        "expert", "consultant", "lead", "senior",
     }
     _CONTRADICTORY_DOMAIN_MARKERS: Set[str] = {
         "blender", "3d", "mesh", "sculpt", "retopology", "lookdev", "rigging",
@@ -610,6 +639,7 @@ class SemanticReasoner:
         "grafana", "signoz", "prometheus", "datadog", "kibana", "splunk",
         "elasticsearch", "opensearch",
         "blender", "godot", "unreal", "unity", "swiftui", "kubernetes",
+        "cesium", "arcgis", "lidar", "potree", "gis", "geospatial",
     }
 
     @classmethod
@@ -684,6 +714,11 @@ class SemanticReasoner:
         _GENUINE_QUALIFICATION_SYNONYMS: Tuple[Tuple[str, ...], ...] = (
             ("video", "videos", "motion", "animation", "animated", "animate", "mp4", "storyboard"),
             ("documentation", "docs", "readme", "runbook", "manual"),
+            ("3d", "three-dimensional", "webgl", "threejs"),
+            ("website", "websites", "webapp", "webpage", "web", "frontend"),
+            ("dashboard", "dashboards", "analytics", "metrics", "kpi", "visualization", "visualize", "chart", "charts", "interface", "ui", "frontend"),
+            ("interactive", "interface", "ui", "ux", "frontend", "webapp", "component", "components", "web"),
+            ("shopping", "ecommerce", "storefront", "store"),
         )
         _concept_map: Dict[str, Set[str]] = {}
         for _grp in _GENUINE_QUALIFICATION_SYNONYMS:
@@ -720,9 +755,87 @@ class SemanticReasoner:
 
         # Contradictory domain check: inspect description/purpose markers; do not let name alone
         # exclude a skill whose description strongly aligns without contradictory domain markers.
-        full_obj_words = set(re.split(r"[^a-z0-9_+#.-]+", (objective + " " + requirement_text).lower()))
-        desc_words_raw = set(re.split(r"[^a-z0-9_+#.-]+", desc_only_text))
-        purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", (c_name + " " + purpose_text)))
+        full_obj_norm = normalize_tech_hyphens((objective + " " + requirement_text).lower())
+        full_obj_words = set(re.split(r"[^a-z0-9_+#.-]+", full_obj_norm))
+        # Reject transformation/repurposing skills whose primary output modality is unrequested
+        # (e.g., "Turn a project website into a launch video" when the objective asks to build a website).
+        _m_transform = re.search(
+            r"\b(?:turn|convert|transform)\b.{0,90}\binto\s+(?:a|an)\s+(?:[a-z0-9,-]+\s+){0,4}(video|reel|trailer|gif|pdf|presentation|carousel|podcast|audiobook)\b",
+            desc_only_text,
+        )
+        if _m_transform:
+            _target_mod = _m_transform.group(1)
+            _mod_family = {
+                "video": {"video", "videos", "reel", "reels", "trailer", "mp4", "promo", "filmmaking", "hyperframes"},
+                "reel": {"reel", "reels", "video", "videos", "mp4"},
+                "trailer": {"trailer", "video", "videos", "mp4"},
+                "gif": {"gif", "gifs", "animation", "animated"},
+                "pdf": {"pdf", "pdfs", "ebook"},
+                "presentation": {"presentation", "slides", "deck", "pitch", "keynote"},
+                "carousel": {"carousel", "carousels", "tiktok", "instagram"},
+                "podcast": {"podcast", "audio", "episode"},
+                "audiobook": {"audiobook", "audio", "narration"},
+            }.get(_target_mod, {_target_mod})
+            if not (_mod_family & full_obj_words):
+                return EligibilityVerdict(
+                    eligible=False,
+                    matched_requirement=requirement_text,
+                    purpose_alignment="output_modality_mismatch",
+                    deliverable_role="none",
+                    contradiction_reason=f"Capability transforms input into unrequested output modality '{_target_mod}'.",
+                    relevance_score=0.0,
+                )
+        # Reject static mockup/image-generation playbooks when the objective requests an interactive
+        # website/storefront/application rather than mockup pictures or pitch-deck visuals.
+        if (
+            any(mt in desc_only_text for mt in ("mockup", "mockups", "product-shots"))
+            and any(wt in full_obj_words for wt in ("website", "webapp", "storefront", "application", "app"))
+            and not any(mt in full_obj_words for mt in ("mockup", "mockups", "picture", "pictures", "photo", "photos", "shot", "shots", "pitch", "ad", "ads", "deck"))
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="output_modality_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Capability produces static mockups/images rather than an interactive website/application.",
+                relevance_score=0.0,
+            )
+        # Reject skills explicitly scoped to a platform-specific config file (e.g. wrangler.jsonc/toml)
+        # when neither the tool nor its config file is mentioned in the objective.
+        _config_prereqs = re.findall(
+            r"\b(wrangler\.(?:jsonc|json|toml)|cargo\.toml|pubspec\.yaml|composer\.json|pom\.xml|build\.gradle|go\.mod|astro\.config|nuxt\.config|svelte\.config)\b",
+            desc_only_text,
+        )
+        if _config_prereqs:
+            _prereq_roots = {cf.split(".")[0] for cf in _config_prereqs}
+            if not (_prereq_roots & full_obj_words) and not any(cf in full_obj_norm for cf in _config_prereqs):
+                return EligibilityVerdict(
+                    eligible=False,
+                    matched_requirement=requirement_text,
+                    purpose_alignment="prerequisite_mismatch",
+                    deliverable_role="none",
+                    contradiction_reason=f"Capability requires project configuration {sorted(set(_config_prereqs))[:2]} absent from objective.",
+                    relevance_score=0.0,
+                )
+        # Reject installer/packaging-specific skills when the objective asks for a library/module/script
+        # rather than building an executable installer/bundle.
+        _installer_terms = ("pyinstaller", "installer", "installers", "nsis", "inno setup", ".dmg", ".msi", ".pkg")
+        _installer_obj_terms = {"installer", "installers", "pyinstaller", "dmg", "msi", "pkg", "nsis", "exe", "executable", "standalone", "bundle", "distribute", "distribution", "package", "packaging"}
+        if (
+            any(t in desc_only_text for t in _installer_terms)
+            and any(t in c_name for t in ("installer", "pyinstaller"))
+            and not (_installer_obj_terms & full_obj_words)
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="output_modality_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Capability produces application installers/executables not requested by the objective.",
+                relevance_score=0.0,
+            )
+        desc_words_raw = set(re.split(r"[^a-z0-9_+#.-]+", normalize_tech_hyphens(desc_only_text)))
+        purpose_words = set(re.split(r"[^a-z0-9_+#.-]+", normalize_tech_hyphens(c_name + " " + purpose_text)))
         desc_domain_markers = desc_words_raw & cls._CONTRADICTORY_DOMAIN_MARKERS
         unmatched_desc_markers = [dm for dm in desc_domain_markers if dm not in full_obj_words]
         cand_domain_markers = purpose_words & cls._CONTRADICTORY_DOMAIN_MARKERS
@@ -784,6 +897,23 @@ class SemanticReasoner:
                 purpose_alignment="purpose_mismatch",
                 deliverable_role="none",
                 contradiction_reason="Capability concerns CLI permission escalation rather than objective deliverable.",
+                relevance_score=0.0,
+            )
+
+        # Output-modality guard: bash/shell wizard generators are not UI/web/application builders
+        if (
+            any(ph in desc_only_text for ph in ("interactive bash", "bash wizard", "shell wizard", "bash script that walks"))
+            and not any(
+                w in full_obj_words
+                for w in ("bash", "shell", "script", "cli", "secret", "secrets", "credential", "credentials", "provisioning", "wizard", "migration", "cutover")
+            )
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="output_modality_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Bash/shell wizard script generator does not match non-shell application objective.",
                 relevance_score=0.0,
             )
 
@@ -907,7 +1037,9 @@ class SemanticReasoner:
                     relevance_score=0.0,
                 )
 
-        # Minimum requirement-to-capability relationship bar (description/instruction alignment required)
+        # Minimum requirement-to-capability relationship bar (description/instruction alignment required).
+        # Name anchors may corroborate a single strong description hit only when the name matches
+        # a genuine objective token (never a skill-name synonym injected by retrieval expansion).
         min_purpose_hits = 1 if len(req_subject) <= 1 else 2
         if len(purpose_hits) < min_purpose_hits and not (matched_anchors and len(purpose_hits) >= 1):
             return EligibilityVerdict(
@@ -1260,9 +1392,23 @@ class SemanticReasoner:
                     rm for rm in inventory.search(req.text, limit=25)
                     if not is_compatible_fn or is_compatible_fn(rm.urn, active_host)
                 ][:20]
+                # Multi-strategy semantic expansion: also retrieve using equivalent terminology
+                # so skills with obscure names or alternate descriptions are always discovered.
+                alt_terms = [
+                    t for t in sorted(req_exp - set(req.keywords))
+                    if len(t) >= 3 and t not in STOPWORDS
+                ][:6]
+                alt_matches = (
+                    [
+                        am for am in inventory.search(" ".join(alt_terms), limit=12)
+                        if not is_compatible_fn or is_compatible_fn(am.urn, active_host)
+                    ]
+                    if alt_terms
+                    else []
+                )
                 merged = list(obj_matches)
                 seen_m = {m.urn for m in merged}
-                for rm in req_matches + ws_recs:
+                for rm in req_matches + alt_matches + ws_recs:
                     if rm.urn not in seen_m:
                         merged.append(rm)
                         seen_m.add(rm.urn)
@@ -1327,7 +1473,8 @@ class SemanticReasoner:
                 if len(all_records) <= 300:
                     fallback_pool = all_records
                 else:
-                    ret_pool = HybridSemanticRetriever.search(all_records, req.text, limit=30)
+                    adaptive_limit = min(120, max(50, len(all_records) // 10))
+                    ret_pool = HybridSemanticRetriever.search(all_records, req.text, limit=adaptive_limit)
                     ret_urns = {r.urn for r in ret_pool}
                     fallback_pool = list(ret_pool) + [r for r in ws_recs if r.urn not in ret_urns]
                 for m in fallback_pool:
@@ -1367,9 +1514,35 @@ class SemanticReasoner:
                 m_vocab = set(_extract_keywords(f"{m.name} {getattr(m, 'description', '') or ''}"))
                 for mv in list(m_vocab):
                     m_vocab |= stem_token(mv)
+                    if mv in TECHNICAL_SYNONYMS:
+                        m_vocab.update(w.lower() for w in TECHNICAL_SYNONYMS[mv])
 
-                if any(s.name.lower() == m.name.lower() for s in selected_by_urn.values()):
-                    existing_sel = next(s for s in selected_by_urn.values() if s.name.lower() == m.name.lower())
+                m_digest = (
+                    getattr(m, "content_digest", None)
+                    or getattr(m, "source_digest", None)
+                    or hashlib.sha256((getattr(m, "raw_content", "") or "").strip().encode("utf-8")).hexdigest()
+                    if (getattr(m, "content_digest", None) or getattr(m, "source_digest", None) or (getattr(m, "raw_content", "") or "").strip())
+                    else None
+                )
+                same_identity_sel = None
+                for s in selected_by_urn.values():
+                    if s.urn == m.urn:
+                        same_identity_sel = s
+                        break
+                    s_rec = next((r for r in all_records if r.urn == s.urn), None)
+                    if s_rec is not None and m_digest:
+                        s_digest = (
+                            getattr(s_rec, "content_digest", None)
+                            or getattr(s_rec, "source_digest", None)
+                            or hashlib.sha256((getattr(s_rec, "raw_content", "") or "").strip().encode("utf-8")).hexdigest()
+                            if (getattr(s_rec, "content_digest", None) or getattr(s_rec, "source_digest", None) or (getattr(s_rec, "raw_content", "") or "").strip())
+                            else None
+                        )
+                        if s_digest and s_digest == m_digest:
+                            same_identity_sel = s
+                            break
+                if same_identity_sel is not None:
+                    existing_sel = same_identity_sel
                     if req.id not in existing_sel.covers_requirements:
                         existing_sel.covers_requirements.append(req.id)
                     existing_sel.relevance_score = max(existing_sel.relevance_score, best_score)
@@ -1384,7 +1557,7 @@ class SemanticReasoner:
                 if req_covered:
                     uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
                     newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
-                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations"}
+                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations", "shopping", "ecommerce", "storefront", "website", "frontend", "backend", "api", "database"}
                     covers_new_intent = bool(set(newly_covered) & _intent_toks) and (m_dom not in covered_domains_for_req)
                     if m_dom in covered_domains_for_req:
                         continue
@@ -1455,6 +1628,33 @@ class SemanticReasoner:
                                 requirement_text=req.text,
                                 reason=f"Partial coverage only: missing capability for specialized domain(s) {uncovered_spec}",
                                 discovery_query=" ".join(uncovered_spec) + " " + req.text,
+                                suggested_discovery_urn=discovery_urn,
+                            )
+                        )
+                elif len(req_subj_tokens) >= 3:
+                    # General partial-coverage guard: separate functional requirements from
+                    # audience/context modifiers (e.g. "personal", "simple", "modern") so general
+                    # qualified capabilities are not falsely blocked for contextual wording.
+                    _context_modifiers = {
+                        "personal", "individual", "private", "custom", "modern", "simple", "clean",
+                        "beautiful", "lightweight", "smart", "daily", "weekly", "monthly", "annual",
+                        "family", "team", "enterprise", "internal", "external", "local", "online",
+                        "new", "quick", "easy", "minimal", "advanced", "complete", "full",
+                    }
+                    # When building a software/UI artifact (dashboard, app, website, tracker, etc.),
+                    # an unqualified general frontend/UI/viz capability can satisfy it without naming
+                    # the application's subject domain unless a specialized/regulated domain marker applies.
+                    func_req_tokens = [rt for rt in req_subj_tokens if rt not in _context_modifiers]
+                    eval_tokens = func_req_tokens if func_req_tokens else req_subj_tokens
+                    uncovered_subj = [rt for rt in eval_tokens if rt not in covered_req_tokens]
+                    cov_ratio = (len(eval_tokens) - len(uncovered_subj)) / len(eval_tokens) if eval_tokens else 1.0
+                    if cov_ratio < 0.5 and uncovered_subj:
+                        gaps.append(
+                            CapabilityGap(
+                                requirement_id=req.id,
+                                requirement_text=req.text,
+                                reason=f"Partial coverage only ({len(eval_tokens) - len(uncovered_subj)}/{len(eval_tokens)} functional requirement tokens covered): missing {uncovered_subj}",
+                                discovery_query=" ".join(uncovered_subj) + " " + req.text,
                                 suggested_discovery_urn=discovery_urn,
                             )
                         )

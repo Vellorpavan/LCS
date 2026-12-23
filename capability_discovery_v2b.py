@@ -24,7 +24,6 @@ Implements:
 
 import os
 import re
-import sys
 import json
 import time
 import uuid
@@ -33,7 +32,7 @@ import sqlite3
 import subprocess
 import threading
 import queue
-from typing import Dict, Any, List, Tuple, Optional, Set, NamedTuple
+from typing import Dict, Any, List, Optional, Set, NamedTuple
 
 from cas_storage_engine_v2b import (
     SecureCASStorageEngine,

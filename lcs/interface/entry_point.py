@@ -14,14 +14,12 @@ Invariants:
 """
 
 import os
-import re
-import shlex
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
-from .contract import TaskRequest, InvocationResponse, ConsentState
+from .contract import TaskRequest, InvocationResponse
 from .core_bridge import LCSCoreBridge
-from ..adapters import AdapterRegistry, EnvironmentKind
+from ..adapters import EnvironmentKind
 
 logger = logging.getLogger("lcs.interface.call_me")
 
@@ -601,6 +599,7 @@ class CallMeInterface:
             exec_recs_eval = (p_obj_eval or {}).get("step_execution_records") or {}
             recorded_inv_to_role: Dict[str, str] = {}
             recorded_roles: set = set()
+            step_effective_role: Dict[str, str] = {}
             role_latest_exec_dt: Dict[str, _dt.datetime] = {}
             latest_non_review_dt = None
             planned_roles = {
@@ -623,6 +622,8 @@ class CallMeInterface:
                         if inv and arole:
                             recorded_inv_to_role[inv] = arole
                             recorded_roles.add(arole)
+                            if sid and (not rec.get("substituted") or str(rec.get("substitution_reason") or "").strip()):
+                                step_effective_role[sid] = arole
                         if arole and rec.get("recorded_at"):
                             try:
                                 rdt_role = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
@@ -642,6 +643,27 @@ class CallMeInterface:
             valid_kinds = {"knowledge", "decision", "evidence", "error", "missing_expertise"}
             sync_failures: List[str] = []
             _TOKEN_TOPICS = {"noop", "ping", "test", "token", "dummy", "placeholder", "unrelated"}
+
+            # Build unified component-ID and workspace-relative deliverable-path index
+            def _norm_ref(val: str) -> str:
+                return str(val or "").replace("\\", "/").lstrip("./").strip()
+
+            valid_component_refs: set = set(contract_components.keys())
+            file_to_owners: Dict[str, set] = {}
+            for comp_id, comp_meta in contract_components.items():
+                if not isinstance(comp_meta, dict):
+                    continue
+                owner_r = step_effective_role.get(comp_id) or comp_meta.get("owner_role")
+                for fp in (comp_meta.get("files") or []):
+                    nf = _norm_ref(fp)
+                    if nf:
+                        valid_component_refs.add(nf)
+                        if owner_r:
+                            file_to_owners.setdefault(nf, set()).add(owner_r)
+            for fp in list(v_crit_eval.get("expected_files") or []) + list(expected_files or []):
+                nf = _norm_ref(fp)
+                if nf:
+                    valid_component_refs.add(nf)
 
             for c in collective_contribs:
                 if not isinstance(c, dict):
@@ -670,10 +692,10 @@ class CallMeInterface:
                 if role_c not in known_roles:
                     continue
                 targets_c = [t for t in (c.get("target_roles") or []) if t]
-                affects_c = [a for a in (c.get("affects_components") or []) if a]
+                affects_c = [_norm_ref(a) for a in (c.get("affects_components") or []) if _norm_ref(a)]
                 if targets_c and not any(t in known_roles for t in targets_c):
                     continue
-                if affects_c and not any(a in contract_components for a in affects_c):
+                if affects_c and not any(a in valid_component_refs for a in affects_c):
                     continue
                 if not targets_c and not affects_c and topic_c.lower() in _TOKEN_TOPICS:
                     continue
@@ -722,9 +744,12 @@ class CallMeInterface:
                         if r and r != c_role and r in known_roles
                     }
                     for comp_name in (c.get("affects_components") or []):
-                        owner = (contract_components.get(comp_name) or {}).get("owner_role")
+                        owner = step_effective_role.get(comp_name) or (contract_components.get(comp_name) or {}).get("owner_role")
                         if owner and owner != c_role and owner in known_roles:
                             mandatory_recipients.add(owner)
+                        for f_owner in file_to_owners.get(_norm_ref(comp_name), set()):
+                            if f_owner and f_owner != c_role and f_owner in known_roles:
+                                mandatory_recipients.add(f_owner)
                     missing_deliv = sorted(r for r in mandatory_recipients if (cid, r) not in delivered_pairs)
                     if missing_deliv:
                         sync_failures.append(
@@ -963,6 +988,7 @@ class CallMeInterface:
         revised_verification_commands: Optional[List[str]] = None,
         justification: str = "",
         shared_interfaces: Optional[List[Dict[str, Any]]] = None,
+        replacement_steps: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Controlled plan reconciliation delegating to CoreBridge.reconcile_plan."""
         return self.bridge.reconcile_plan(
@@ -972,6 +998,7 @@ class CallMeInterface:
             revised_verification_commands=revised_verification_commands,
             justification=justification,
             shared_interfaces=shared_interfaces,
+            replacement_steps=replacement_steps,
         )
 
     def record_step_execution(

@@ -450,6 +450,376 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             )
             self.assertFalse(ver["sync_verified"], f"Omitted caller_role must not pass sync_verified: {ver}")
 
+    def test_12_hyphenated_terms_and_output_modality_mismatch(self) -> None:
+        ws = self._mk_ws()
+        # Misleading repurposing skills whose descriptions share 'project'/'website'/'documentation'
+        _write_skill(
+            ws, "promo-clip",
+            "Turn the current project website into a short, shareable launch video using motion graphics.",
+            "## Workflow\n1. Storyboard\n2. Render video\n",
+        )
+        _write_skill(
+            ws, "docs-to-pod",
+            "Convert technical documentation into a narrated podcast episode for listeners.",
+        )
+        # Genuinely relevant skills with compound role-prefixed names
+        _write_skill(
+            ws, "agency-3d-scene-developer",
+            "Web 3D visualization specialist who creates immersive 3D scenes and interactive web experiences.",
+        )
+        _write_skill(
+            ws, "agency-frontend-developer",
+            "Expert frontend developer specializing in modern web technologies and responsive UI implementation.",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            # Case A: Hyphenated 3-D shopping website rejects promo-clip, selects 3D + frontend skills
+            res_web = SemanticReasoner.reason_locally(
+                "Create a folder in this project folder the name as 3-D and you can build a 3-D shopping website",
+                ctx.inventory,
+                active_host="antigravity",
+            )
+            sel_web = {s.name for s in res_web.selections}
+            self.assertNotIn("promo-clip", sel_web, sel_web)
+            self.assertIn("agency-3d-scene-developer", sel_web, sel_web)
+
+            # Case B: Asking for a launch video DOES allow promo-clip
+            v_vid = SemanticReasoner.assess_semantic_eligibility(
+                "promo-clip",
+                "Turn the current project website into a short, shareable launch video using motion graphics.",
+                "",
+                "Make a launch video for this project website",
+                "Make a launch video for this project website",
+            )
+            self.assertTrue(v_vid.eligible, v_vid)
+
+            # Case C: Unrelated cross-domain modality mismatch (docs -> podcast rejected for writing docs)
+            v_pod = SemanticReasoner.assess_semantic_eligibility(
+                "docs-to-pod",
+                "Convert technical documentation into a narrated podcast episode for listeners.",
+                "",
+                "Write technical documentation for the API",
+                "Write technical documentation for the API",
+            )
+            self.assertFalse(v_pod.eligible, v_pod)
+            self.assertEqual(v_pod.purpose_alignment, "output_modality_mismatch")
+
+    def test_13_adaptive_reconcile_replaces_obsolete_workflow_obligations(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws, "agency-3d-scene-developer",
+            "Web 3D visualization specialist who creates immersive 3D scenes and interactive web experiences.",
+        )
+        _write_skill(
+            ws, "promo-clip",
+            "Turn the current project website into a short, shareable launch video.",
+            "## Workflow\nStep 1: Storyboard\nStep 2: Render video\n",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Build a 3-D website",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["agency-3d-scene-developer"].urn, "step_id": "step-1-old", "role": "scene-dev"},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            # Reconcile replacing the step and clearing obsolete workflow obligations
+            rec = ctx.call_me.reconcile_plan(
+                run_id=run_id,
+                workspace_root=ws,
+                revised_deliverables=["index.html"],
+                replacement_steps=[
+                    {
+                        "step_id": "step-1-3d-web",
+                        "capability_urn": by_name["agency-3d-scene-developer"].urn,
+                        "role": "frontend-3d-developer",
+                        "required_workflow_steps": [],
+                    }
+                ],
+                justification="Replaced preliminary assignment with qualified 3D web step",
+            )
+            self.assertEqual(rec["status"], "RECONCILED", rec)
+            self.assertEqual(len(rec["superseded_steps"]), 1)
+            self.assertEqual(rec["superseded_steps"][0]["step_id"], "step-1-old")
+            self.assertIn("step-1-old", rec["invalidated_steps"])
+
+            # Reject ineligible replacement capability (output_modality_mismatch)
+            bad = ctx.call_me.reconcile_plan(
+                run_id=run_id,
+                workspace_root=ws,
+                replacement_steps=[
+                    {"capability_urn": by_name["promo-clip"].urn, "role": "video-maker"}
+                ],
+                justification="Attempt invalid replacement",
+            )
+            self.assertEqual(bad["status"], "RECONCILIATION_REJECTED", bad)
+
+    def test_14_filesystem_destination_and_prerequisite_and_modality_guards(self) -> None:
+        # 1. Pure filesystem destination clause excluded when functional clause exists
+        reqs = SemanticReasoner.decompose_requirements(
+            "Create a folder in this project folder the name as 3-D and you can build a 3-D shopping website"
+        )
+        self.assertEqual(len(reqs), 1, reqs)
+        self.assertIn("shopping website", reqs[0].text.lower())
+
+        # 2. Config-file prerequisite mismatch rejects Wrangler on Python CLI JSON objective
+        v_wrangler = SemanticReasoner.assess_semantic_eligibility(
+            name="wrangler",
+            description="Run or troubleshoot Wrangler CLI commands in projects that have a wrangler.jsonc, wrangler.json, or wrangler.toml file.",
+            instructions="",
+            requirement_text="Build a Python CLI task timer utility with JSON storage",
+            objective="Build a Python CLI task timer utility with JSON storage",
+        )
+        self.assertFalse(v_wrangler.eligible)
+        self.assertEqual(v_wrangler.purpose_alignment, "prerequisite_mismatch")
+
+        # 3. GIS/geospatial 3D specialization rejected on 3D shopping website
+        v_gis = SemanticReasoner.assess_semantic_eligibility(
+            name="agency-3d-scene-developer",
+            description="Web 3D visualization specialist who creates immersive 3D scenes, terrain models, point cloud visualizations, using Cesium, ArcGIS Scene Viewer.",
+            instructions="",
+            requirement_text="build a 3-D shopping website",
+            objective="build a 3-D shopping website",
+        )
+        self.assertFalse(v_gis.eligible)
+        self.assertEqual(v_gis.purpose_alignment, "contradictory_domain")
+
+        # 4. Installer output mismatch rejects generating-python-installer on CSV library
+        v_inst = SemanticReasoner.assess_semantic_eligibility(
+            name="generating-python-installer",
+            description="Builds cross-platform Python desktop installers using PyInstaller (.dmg, .msi).",
+            instructions="",
+            requirement_text="Build a Python CSV analyzer library",
+            objective="Build a Python CSV analyzer library",
+        )
+        self.assertFalse(v_inst.eligible)
+        self.assertEqual(v_inst.purpose_alignment, "output_modality_mismatch")
+
+        # Installer skill stays eligible when installer/executable IS explicitly requested
+        v_inst_ok = SemanticReasoner.assess_semantic_eligibility(
+            name="generating-python-installer",
+            description="Builds cross-platform Python desktop installers using PyInstaller (.dmg, .msi).",
+            instructions="",
+            requirement_text="Build a standalone Python desktop installer with PyInstaller",
+            objective="Build a standalone Python desktop installer with PyInstaller",
+        )
+        self.assertTrue(v_inst_ok.eligible)
+
+    def test_15_single_partial_token_match_cannot_report_complete_coverage(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "mech-sim",
+            "Build an interactive 3D simulator of a real machine or mechanism (engine, pump, gearbox) as one offline HTML page.",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            res = SemanticReasoner.reason_locally(
+                "Create a folder in this project folder the name as 3-D and you can build a 3-D shopping website",
+                ctx.inventory,
+                active_host="antigravity",
+            )
+            self.assertFalse(res.coverage_complete, res)
+            self.assertTrue(len(res.gaps) >= 1, res)
+            self.assertTrue(
+                any(
+                    "partial coverage" in g.reason.lower()
+                    or "no installed capability satisfies" in g.reason.lower()
+                    for g in res.gaps
+                ),
+                res.gaps,
+            )
+
+    def test_16_collective_sync_resolves_deliverable_paths_and_rejects_unknown_components(self) -> None:
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "k8s-helper", "Designs Kubernetes cluster ingress and deployments.")
+        _write_skill(ws, "doc-helper", "Authors concise operator documentation and runbooks.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Configure Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "step_id": "step-1-k8s", "role": "k8s-eng", "expected_deliverables": ["k8s.yaml"]},
+                            {"urn": by_name["doc-helper"].urn, "step_id": "step-2-doc", "role": "doc-eng", "expected_deliverables": ["RUNBOOK.md"]},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            for name, content in (("k8s.yaml", "kind: Ingress\n"), ("RUNBOOK.md", "# Runbook\n")):
+                with open(os.path.join(ws, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            inv_by_role = {}
+            for idx, st in enumerate(plan["steps"]):
+                inv_id = f"inv-c16-{idx}"
+                inv_by_role[st["role"]] = inv_id
+                ci.record_step_execution(
+                    run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                    invocation_id=inv_id, instructions_supplied=True, instructions_applied=True,
+                    workspace_root=ws,
+                )
+            k8s_role = "k8s-eng" if "k8s-eng" in inv_by_role else plan["steps"][0]["role"]
+            doc_role = "doc-eng" if "doc-eng" in inv_by_role else plan["steps"][1]["role"]
+            mgr = ProjectContractManager(ws)
+            # Unknown component identifier must be rejected (sync_verified=False)
+            mgr.publish_contribution(
+                contributor_role=k8s_role,
+                invocation_id=inv_by_role[k8s_role],
+                kind="evidence",
+                topic="bad_ref",
+                payload={"note": "unknown component"},
+                affects_components=["nonexistent_ghost_component.xyz"],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            v_bad = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertFalse(v_bad["sync_verified"])
+
+            # Valid workspace-relative deliverable path resolves and passes after specialist consumption
+            mgr.publish_contribution(
+                contributor_role=k8s_role,
+                invocation_id=inv_by_role[k8s_role],
+                kind="evidence",
+                topic="ingress_schema",
+                payload={"path": "k8s.yaml"},
+                affects_components=["RUNBOOK.md"],
+                target_roles=[doc_role],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            mgr.get_relevant_context(
+                doc_role, invocation_id=inv_by_role[doc_role], record_delivery=True,
+                run_id=run_id, caller_role="specialist", plan_revision=0,
+            )
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c16",
+                reviewed_files=["k8s.yaml", "RUNBOOK.md"], decision="APPROVE", workspace_root=ws,
+            )
+            v_ok = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertTrue(v_ok["orchestration_verified"], v_ok)
+            self.assertTrue(v_ok["sync_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
+
+    def test_17_authorized_specialist_substitution_updates_sync_recipient(self) -> None:
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "k8s-helper", "Designs Kubernetes cluster ingress and deployments.")
+        _write_skill(ws, "doc-helper", "Authors concise operator documentation and runbooks.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Configure Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "step_id": "step-1-k8s", "role": "k8s-eng", "expected_deliverables": ["k8s.yaml"]},
+                            {"urn": by_name["doc-helper"].urn, "step_id": "step-2-doc", "role": "orig-doc-role", "expected_deliverables": ["RUNBOOK.md"]},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            for name, content in (("k8s.yaml", "kind: Ingress\n"), ("RUNBOOK.md", "# Runbook\n")):
+                with open(os.path.join(ws, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            steps_by_id = {st["step_id"]: st for st in plan["steps"]}
+            k8s_st = steps_by_id["step-1-k8s"]
+            doc_st = steps_by_id["step-2-doc"]
+            ci.record_step_execution(
+                run_id=run_id, step_id=k8s_st["step_id"], actual_role=k8s_st["role"],
+                invocation_id="inv-c17-k8s", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id=doc_st["step_id"], actual_role="actual-doc-role",
+                substitution_reason="Authorized specialist replacement for documentation authoring",
+                invocation_id="inv-c17-doc", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            mgr = ProjectContractManager(ws)
+            mgr.publish_contribution(
+                contributor_role=k8s_st["role"],
+                invocation_id="inv-c17-k8s",
+                kind="evidence",
+                topic="ingress_schema",
+                payload={"path": "k8s.yaml"},
+                affects_components=["RUNBOOK.md"],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            # Before replacement specialist consumes it -> blocked naming actual-doc-role (not orig-doc-role)
+            v_before = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertFalse(v_before["sync_verified"])
+            sync_ev = [e for e in v_before["evidence"] if "collective synchronization" in e["criterion"].lower()]
+            self.assertTrue(any("actual-doc-role" in e["details"] for e in sync_ev), sync_ev)
+
+            # After replacement specialist consumes it -> full FULFILLED verdict
+            mgr.get_relevant_context(
+                "actual-doc-role", invocation_id="inv-c17-doc", record_delivery=True,
+                run_id=run_id, caller_role="specialist", plan_revision=0,
+            )
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c17",
+                reviewed_files=["k8s.yaml", "RUNBOOK.md"], decision="APPROVE", workspace_root=ws,
+            )
+            v_ok = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertTrue(v_ok["orchestration_verified"], v_ok)
+            self.assertTrue(v_ok["sync_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
+
+    def test_18_implied_ui_dashboard_discovers_general_frontend_and_rejects_grafana(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "dashboard-builder",
+            "Build observability dashboards for Grafana, SigNoz, and Elasticsearch log alerts.",
+        )
+        _write_skill(
+            ws,
+            "web-ui-craft",
+            "Builds interactive frontend web interfaces, responsive charts, state management, and dashboard components.",
+        )
+        for i in range(25):
+            _write_skill(ws, f"noise-util-{i}", f"Unrelated batch file converter utility number {i}.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Build an interactive logistics shipment analytics dashboard",
+                workspace_root=ws,
+            )
+            sel_names = {s.get("capability_urn", "").split(":")[-1] for s in plan.get("steps") or []}
+            self.assertNotIn("dashboard-builder", sel_names, plan)
+            self.assertIn("web-ui-craft", sel_names, plan)
+
 
 if __name__ == "__main__":
     unittest.main()

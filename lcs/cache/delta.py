@@ -13,7 +13,7 @@ Invariants:
 
 import os
 import hashlib
-from typing import Dict, Any, List, Optional, Set, Tuple, Union
+from typing import List, Optional, Tuple
 
 from .models import ChangeKind, StatMetadata, CapabilitySummary, DeltaChange
 from ..skills import (

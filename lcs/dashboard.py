@@ -15,16 +15,14 @@ Endpoints:
 """
 
 import os
-import sys
 import json
 import logging
 import threading
 import urllib.parse
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from typing import Dict, Any, Optional
+from typing import Any, Optional
 import webbrowser
 
-from .config import LCSConfig
 from .context import LCSContext
 
 logger = logging.getLogger("lcs.dashboard")

@@ -33,13 +33,9 @@ Security & Architectural Invariants:
    - Missing or corrupted CAS content raises explicit errors; no silent repair.
 """
 
-import os
 import re
-import sys
 import json
-import time
 import uuid
-import errno
 import hashlib
 import sqlite3
 from typing import Dict, Any, Optional, NamedTuple

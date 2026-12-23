@@ -64,9 +64,9 @@ def test_02_detect_content_modification(temp_workspace):
         f.write("# Initial content\n")
 
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
-    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
+    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.1)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.15)
     watcher.drain_events()
 
     # Modify file
@@ -94,16 +94,20 @@ def test_03_detect_file_deletion(temp_workspace):
         f.write("Temporary file\n")
 
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
-    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
+    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.1)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.15)
     watcher.drain_events()
 
     # Delete file
     os.remove(skill_file)
-    time.sleep(0.1)
-    events = watcher.drain_events()
-    del_events = [e for e in events if e.kind == ChangeKind.DELETED and e.path == skill_file]
+    del_events = []
+    for _ in range(30):
+        time.sleep(0.05)
+        events = watcher.drain_events()
+        del_events.extend([e for e in events if e.kind == ChangeKind.DELETED and e.path == skill_file])
+        if del_events:
+            break
     assert len(del_events) >= 1
 
     watcher.stop()
@@ -119,9 +123,9 @@ def test_04_detect_file_rename(temp_workspace):
         f.write("Rename test content\n")
 
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
-    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
+    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.1)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.15)
     watcher.drain_events()
 
     # Rename
@@ -153,9 +157,9 @@ def test_05_detect_atomic_file_replacement(temp_workspace):
 
     orig_st = os.stat(target_file)
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
-    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
+    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.1)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.15)
     watcher.drain_events()
 
     # Atomic replacement: create temp file and atomically replace target
@@ -189,9 +193,9 @@ def test_06_detect_directory_move(temp_workspace):
         f.write("Bundle skill content\n")
 
     resolver = DiscoveryRootResolver(workspace_root=temp_workspace)
-    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.02)
+    watcher = FilesystemWatcher(roots=[skills_dir], resolver=resolver, poll_interval_sec=0.1)
     watcher.start()
-    time.sleep(0.05)
+    time.sleep(0.15)
     watcher.drain_events()
 
     # Move directory

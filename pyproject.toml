@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lcs-core"
-version = "3.2.0rc9"
+version = "3.2.0rc10"
 description = "Living Capability System (LCS) — Cryptographic Zero-Trust Discovery, Planning & Execution Substrate"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -61,7 +61,7 @@ py-modules = [
 include = ["lcs*"]
 
 [tool.setuptools.package-data]
-lcs = ["*.sql", "schemas/*.sql", "starter_skills/**/*"]
+lcs = ["*.sql", "schemas/*.sql", "starter_skills/**/*", "verification/formal/*.antt"]
 
 [tool.pytest.ini_options]
 testpaths = ["."]

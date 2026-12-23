@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 
 @dataclass
@@ -207,14 +207,22 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     )
     context_anchors = [a for a in _anchor_candidates if a in combined]
 
-    # Extract mandatory vs conditional workflow steps from full instructions
+    # Extract mandatory vs conditional workflow steps from full instructions.
+    # Skip fenced code blocks (templates/examples) and pure markdown reference links.
     workflow_steps: List[str] = []
     conditional_steps: List[str] = []
     _cond_markers = ("optional", "if applicable", "when needed", "if available", "if requested", "only if", "may optionally")
+    _md_link_only_re = re.compile(r"^\[[^\]]+\]\([^)]+\)\.?$")
     in_wf_section = False
     in_cond_section = False
+    in_code_fence = False
     for line in raw.splitlines():
         st = line.strip()
+        if st.startswith(("```", "~~~")):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
         if st.startswith("#"):
             hdr = st.lstrip("#").strip()
             hdr_l = hdr.lower()
@@ -226,7 +234,7 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         is_numbered = bool(re.match(r"^\d+\.\s+", st))
         if in_wf_section and (is_numbered or st.startswith(("-", "*"))):
             item = re.sub(r"^(?:\d+\.|[-*])\s+", "", st).strip()
-            if not item:
+            if not item or _md_link_only_re.match(item):
                 continue
             if in_cond_section or any(cm in item.lower() for cm in _cond_markers):
                 conditional_steps.append(item[:140])

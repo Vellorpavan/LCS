@@ -34,7 +34,7 @@ from .base import (
     UnsupportedAdapterFeatureError,
     PathTraversalSecurityError,
 )
-from ..interface.generators import SlashCommandGenerator, CommandGeneratorError
+from ..interface.generators import SlashCommandGenerator
 
 
 # ============================================================================

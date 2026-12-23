@@ -135,6 +135,33 @@ class TestCallMeStage2HostIntegration(unittest.TestCase):
         self.assertFalse(verify_res["is_verified"])
         self.assertEqual(verify_res["verification_state"], "FAILED")
 
+    def test_06_all_four_host_templates_use_exact_host_identity(self):
+        from lcs.interface.generators import SlashCommandGenerator
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            ag_dir = os.path.join(tmp, "ag")
+            cx_dir = os.path.join(tmp, "cx")
+            os.makedirs(ag_dir)
+            os.makedirs(cx_dir)
+            ag_p = SlashCommandGenerator.install_antigravity(ag_dir, overwrite=True)
+            cc_p = SlashCommandGenerator.install_claude_code(tmp, overwrite=True)
+            oc_p = SlashCommandGenerator.install_opencode(tmp, overwrite=True)
+            cx_p = SlashCommandGenerator.install_codex(cx_dir, home_dir=cx_dir, is_global=True, overwrite=True)
+            with open(ag_p, "r", encoding="utf-8") as f:
+                ag = f.read()
+            with open(cc_p, "r", encoding="utf-8") as f:
+                cc = f.read()
+            with open(oc_p, "r", encoding="utf-8") as f:
+                oc = f.read()
+            with open(cx_p, "r", encoding="utf-8") as f:
+                cx = f.read()
+            self.assertIn("--host antigravity", ag)
+            self.assertIn("--host claude_code", cc)
+            self.assertIn("--host opencode", oc)
+            self.assertIn("--host codex", cx)
+            self.assertIn("$call-me", cx)
+            self.assertNotIn("--host antigravity", cx)
+
 
 if __name__ == "__main__":
     unittest.main()

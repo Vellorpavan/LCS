@@ -19,14 +19,12 @@ import os
 import sys
 import json
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 
-from .config import LCSConfig
 from .context import LCSContext
 from .skills import ArtifactTaxonomyKind, EnvironmentOrigin
-from .governance import ApproverConsent, ApproverRole, GovernanceStatus
-from .execution import ExecutionLifecycleState
+from .governance import ApproverConsent, ApproverRole
 from . import __version__
 
 logger = logging.getLogger("lcs.mcp")

@@ -1,0 +1,54 @@
+-- Call Me Fulfillment Gate Specification & Proof Obligations (AnTT — UNCHECKED)
+-- Upstream target: https://github.com/anthropics/rattle @ 3237c1496bb7566637d2bacf51c67d8c984d4e56
+-- License: Apache-2.0
+-- Status: UNCHECKED (host is Darwin arm64; requires isolated x86-64 Linux AnTT toolchain)
+--
+-- Models the production predicate in lcs/interface/entry_point.py:863-871:
+--   objective_fulfilled =
+--     res.is_verified
+--     and deliverable_verified
+--     and orchestration_verified
+--     and sync_verified
+--     and accuracy_verified
+--     and not substitute_detected
+--     and not skipped_test_detected
+--
+-- Note: Independent review is enforced upstream via res.is_verified in production.
+
+from std.Bool use Bool, false, true, andb, notb
+from std.Path use refl, ◌≡◌
+
+-- Six-gate core conjunction model (matches FULFILLMENT_GATE_SPEC)
+fulfilled6 : Bool → Bool → Bool → Bool → Bool → Bool → Bool
+fulfilled6 d f o s r a = andb d (andb f (andb o (andb s (andb r a))))
+
+-- Production predicate model including substitute and skipped-test guards
+fulfilledProd : Bool → Bool → Bool → Bool → Bool → Bool → Bool → Bool
+fulfilledProd v d o s a sub skip =
+  andb v (andb d (andb o (andb s (andb a (andb (notb sub) (notb skip))))))
+
+-- Obligation 1: If synchronization fails, fulfillment is unconditionally false.
+no-bypass-sync : ∀ d f o r a → fulfilled6 d f o false r a ≡ false
+no-bypass-sync true  true  true  r a = refl
+no-bypass-sync true  true  false r a = refl
+no-bypass-sync true  false o     r a = refl
+no-bypass-sync false f     o     r a = refl
+
+-- Obligation 2: A substitute implementation can never be marked fulfilled.
+no-bypass-substitute : ∀ v d o s a skip → fulfilledProd v d o s a true skip ≡ false
+no-bypass-substitute true  true  true  true  true  skip = refl
+no-bypass-substitute true  true  true  true  false skip = refl
+no-bypass-substitute true  true  true  false a     skip = refl
+no-bypass-substitute true  true  false s     a     skip = refl
+no-bypass-substitute true  false o     s     a     skip = refl
+no-bypass-substitute false d     o     s     a     skip = refl
+
+-- Obligation 3: A skipped mandatory test can never be marked fulfilled.
+no-bypass-skipped-test : ∀ v d o s a sub → fulfilledProd v d o s a sub true ≡ false
+no-bypass-skipped-test true  true  true  true  true  false = refl
+no-bypass-skipped-test true  true  true  true  true  true  = refl
+no-bypass-skipped-test true  true  true  true  false sub   = refl
+no-bypass-skipped-test true  true  true  false a     sub   = refl
+no-bypass-skipped-test true  true  false s     a     sub   = refl
+no-bypass-skipped-test true  false o     s     a     sub   = refl
+no-bypass-skipped-test false d     o     s     a     sub   = refl
