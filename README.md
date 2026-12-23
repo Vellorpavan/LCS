@@ -79,8 +79,13 @@ Supported `--environment` targets: `antigravity`, `claude-code`, `opencode`, `co
 ## Single-Invocation Usage
 
 In your AI coding host:
+- **Google Antigravity / Claude Code / OpenCode:**
 ```text
 /call-me Build a Python CLI utility with unit tests and packaging metadata
+```
+- **Codex** (`--host codex`):
+```text
+$call-me Build a Python CLI utility with unit tests and packaging metadata
 ```
 
 From the command line:
@@ -116,6 +121,7 @@ Full backward compatibility is preserved for `lcs` commands (`lcs call-me`, `lcs
 
 - **Zero-Trust Dual-Gate Governance**: Plans require Policy Gate 1 attestation and Gate 2 consent, bound to an RFC 8785 JCS `PlanIntegrityHash` with single-use replay protection (`BEGIN IMMEDIATE`) and an append-only HMAC-SHA256 audit ledger.
 - **Content-Addressable Storage (CAS)**: Artifacts and verification receipts are stored by exact SHA-256 digest using traversal-resistant operations.
+- **Master Architecture**: See [ARCHITECTURE.md](ARCHITECTURE.md) for the authoritative architecture specification, 15 original requirements, status matrix, frozen core list, and trust boundaries.
 - **Security Policy**: See [SECURITY.md](SECURITY.md) for vulnerability reporting and trust boundaries.
 - **Contributing & Conduct**: See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [CHANGELOG.md](CHANGELOG.md).
 - **Onboarding Guide**: See [docs/CALL_ME_ONBOARDING_GUIDE.md](docs/CALL_ME_ONBOARDING_GUIDE.md).
