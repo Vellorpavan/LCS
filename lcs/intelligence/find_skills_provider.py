@@ -407,6 +407,8 @@ def _default_fetch_skill_md(candidate: ExternalSkillCandidate, timeout: float = 
     for r in refs:
         urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/skills/{candidate.skill}/SKILL.md")
         urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/{candidate.skill}/SKILL.md")
+        urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/.claude/skills/{candidate.skill}/SKILL.md")
+        urls.append(f"https://raw.githubusercontent.com/{candidate.owner}/{candidate.repo}/{r}/.agents/skills/{candidate.skill}/SKILL.md")
     req_timeout = max(1.0, min(5.0, float(timeout)))
     for url in urls:
         try:
@@ -548,6 +550,16 @@ def evaluate_candidate(
                 candidate.supporting_resources.append(res_match)
     if not candidate.is_safe:
         candidate.rejection_reason = f"Security/governance rejection: {'; '.join(candidate.safety_issues)}"
+
+    # Distinguish unavailable upstream SKILL.md from genuine functional rejection; never qualify unread instructions.
+    if not content:
+        candidate.relevance_score = 0.0
+        if not candidate.rejection_reason:
+            candidate.rejection_reason = (
+                f"Source SKILL.md unavailable (could not fetch from "
+                f"{candidate.owner}/{candidate.repo}@{candidate.skill})"
+            )
+        return candidate
 
     # Generalized semantic eligibility gate (before ranking; popularity never rescues ineligible candidates).
     # Extract YAML frontmatter description so external and local skills undergo identical qualification.

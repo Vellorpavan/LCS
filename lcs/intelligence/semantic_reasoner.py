@@ -1514,6 +1514,8 @@ class SemanticReasoner:
                 m_vocab = set(_extract_keywords(f"{m.name} {getattr(m, 'description', '') or ''}"))
                 for mv in list(m_vocab):
                     m_vocab |= stem_token(mv)
+                    if mv in TECHNICAL_SYNONYMS:
+                        m_vocab.update(w.lower() for w in TECHNICAL_SYNONYMS[mv])
 
                 m_digest = (
                     getattr(m, "content_digest", None)
@@ -1630,16 +1632,28 @@ class SemanticReasoner:
                             )
                         )
                 elif len(req_subj_tokens) >= 3:
-                    # General partial-coverage guard: a single skill covering <50% of a multi-part
-                    # requirement's distinctive tokens (e.g. 1/3) must not report complete coverage.
-                    uncovered_subj = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
-                    cov_ratio = (len(req_subj_tokens) - len(uncovered_subj)) / len(req_subj_tokens)
+                    # General partial-coverage guard: separate functional requirements from
+                    # audience/context modifiers (e.g. "personal", "simple", "modern") so general
+                    # qualified capabilities are not falsely blocked for contextual wording.
+                    _context_modifiers = {
+                        "personal", "individual", "private", "custom", "modern", "simple", "clean",
+                        "beautiful", "lightweight", "smart", "daily", "weekly", "monthly", "annual",
+                        "family", "team", "enterprise", "internal", "external", "local", "online",
+                        "new", "quick", "easy", "minimal", "advanced", "complete", "full",
+                    }
+                    # When building a software/UI artifact (dashboard, app, website, tracker, etc.),
+                    # an unqualified general frontend/UI/viz capability can satisfy it without naming
+                    # the application's subject domain unless a specialized/regulated domain marker applies.
+                    func_req_tokens = [rt for rt in req_subj_tokens if rt not in _context_modifiers]
+                    eval_tokens = func_req_tokens if func_req_tokens else req_subj_tokens
+                    uncovered_subj = [rt for rt in eval_tokens if rt not in covered_req_tokens]
+                    cov_ratio = (len(eval_tokens) - len(uncovered_subj)) / len(eval_tokens) if eval_tokens else 1.0
                     if cov_ratio < 0.5 and uncovered_subj:
                         gaps.append(
                             CapabilityGap(
                                 requirement_id=req.id,
                                 requirement_text=req.text,
-                                reason=f"Partial coverage only ({len(req_subj_tokens) - len(uncovered_subj)}/{len(req_subj_tokens)} requirement tokens covered): missing {uncovered_subj}",
+                                reason=f"Partial coverage only ({len(eval_tokens) - len(uncovered_subj)}/{len(eval_tokens)} functional requirement tokens covered): missing {uncovered_subj}",
                                 discovery_query=" ".join(uncovered_subj) + " " + req.text,
                                 suggested_discovery_urn=discovery_urn,
                             )
