@@ -2,7 +2,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](#system-requirements)
 [![Supported OS](https://img.shields.io/badge/OS-macOS%20%7C%20Ubuntu%20Linux%20%7C%20Windows-blueviolet.svg)](#supported-hosts)
-[![Release](https://img.shields.io/badge/release-v3.2.0rc9%20(experimental)-orange.svg)](#current-release-status)
+[![Release](https://img.shields.io/badge/release-v3.2.0rc10%20(experimental)-orange.svg)](#current-release-status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **Call Me** is a universal multi-agent capability orchestrator powered by the **Living Capability System (LCS)** cryptographic zero-trust substrate.
@@ -53,13 +53,13 @@ Call Me decomposes the objective, discovers every genuinely relevant capability 
 - **Optional Dev / MCP Extras**: `pytest`, `pytest-cov`, `mcp`, `build`
 - **Optional External Skill Acquisition**: Node.js `>= 22.20` (`npx`), Git, and HTTPS access (local-only workflows require neither Node.js nor network access)
 
-### Install from Release (`v3.2.0rc9` Experimental Prerelease)
+### Install from Release (`v3.2.0rc10` Experimental Prerelease)
 
 ```bash
-python3.11 -m venv ~/.call-me/rc9-venv
-~/.call-me/rc9-venv/bin/pip install https://github.com/Vellorpavan/LCS/releases/download/v3.2.0rc9/lcs_core-3.2.0rc9-py3-none-any.whl
-~/.call-me/rc9-venv/bin/lcs setup --global
-~/.call-me/rc9-venv/bin/lcs setup --check
+python3.11 -m venv ~/.call-me/rc10-venv
+~/.call-me/rc10-venv/bin/pip install https://github.com/Vellorpavan/LCS/releases/download/v3.2.0rc10/lcs_core-3.2.0rc10-py3-none-any.whl
+~/.call-me/rc10-venv/bin/lcs setup --global
+~/.call-me/rc10-venv/bin/lcs setup --check
 ```
 
 Or use the repository installers:
@@ -69,7 +69,7 @@ Or use the repository installers:
 ### Configure a Workspace for Your Host
 
 ```bash
-PATH="$HOME/.call-me/rc9-venv/bin:$PATH" lcs install-command --environment antigravity --overwrite
+PATH="$HOME/.call-me/rc10-venv/bin:$PATH" lcs install-command --environment antigravity --overwrite
 ```
 
 Supported `--environment` targets: `antigravity`, `claude-code`, `opencode`, `codex`, `all`.
@@ -79,8 +79,13 @@ Supported `--environment` targets: `antigravity`, `claude-code`, `opencode`, `co
 ## Single-Invocation Usage
 
 In your AI coding host:
+- **Google Antigravity / Claude Code / OpenCode:**
 ```text
 /call-me Build a Python CLI utility with unit tests and packaging metadata
+```
+- **Codex** (`--host codex`):
+```text
+$call-me Build a Python CLI utility with unit tests and packaging metadata
 ```
 
 From the command line:
@@ -97,15 +102,18 @@ Full backward compatibility is preserved for `lcs` commands (`lcs call-me`, `lcs
 
 ## Current Release Status
 
-- **Latest Published Release**: `v3.2.0rc9` (experimental prerelease) — [Release Notes](RELEASE_NOTES_v3.2.0rc9.md)
+- **Latest Published Release**: [`v3.2.0rc10`](https://github.com/Vellorpavan/LCS/releases/tag/v3.2.0rc10) (experimental prerelease)
 - **Stable `v3.2.0`**: Not yet released.
 - **Frozen Core Invariance**: 9/9 frozen core modules and SQL schemas verified bit-for-bit via `python3 scripts/verify_frozen_hashes.py`.
 
 ### Known Limitations
-- **Experimental Status**: `3.2.0rc9` is a release candidate, not a final production release.
+- **Experimental Status**: `3.2.0rc10` is a release candidate, not a final production release.
 - **Cold Indexing Latency**: First-install indexing of large global inventories (~1,000+ skills) into SQLite + CAS takes ~44 seconds; subsequent warm planning runs in ~115ms on 10,000-capability catalogs.
 - **Host-Reported Provenance Boundary**: When a host orchestrates specialists, `call-me-sync` records host-reported invocation and role metadata; it validates consistency against recorded execution history rather than cryptographically attesting the host's internal process boundary.
-- **Incomplete Host Coverage**: Native runtime validation is strongest on Google Antigravity; full live-host validation for OpenCode and Claude Code and independent external user validation remain pending.
+- **Incomplete Host Coverage**: Full live native acceptance is completed on Google Antigravity (`req-91e94c2cb364`, `req-9aa02d58166e`, `req-59f02f00d4e2`); full live-host validation for Codex (`--host codex`, `$call-me`), OpenCode, and Claude Code remains pending.
+- **External Acquisition (`ASK` Policy)**: Discovered external skills remain gated on explicit user authorization before installation.
+- **Optional Rattle/AnTT Adapter**: Bundled and disabled by default; `fulfillment_gate.antt` remains mathematically unchecked until run on a supported x86-64 Linux toolchain (`antt check --no-cache`).
+- **Default `PATH` Precedence**: Older pre-RC6 global `lcs` binaries can shadow isolated venvs when invoked directly; generated host integration scripts verify compatibility via `call-me-plan --help` and `call-me-verify --help`.
 
 ---
 
@@ -113,6 +121,7 @@ Full backward compatibility is preserved for `lcs` commands (`lcs call-me`, `lcs
 
 - **Zero-Trust Dual-Gate Governance**: Plans require Policy Gate 1 attestation and Gate 2 consent, bound to an RFC 8785 JCS `PlanIntegrityHash` with single-use replay protection (`BEGIN IMMEDIATE`) and an append-only HMAC-SHA256 audit ledger.
 - **Content-Addressable Storage (CAS)**: Artifacts and verification receipts are stored by exact SHA-256 digest using traversal-resistant operations.
+- **Master Architecture**: See [ARCHITECTURE.md](ARCHITECTURE.md) for the authoritative architecture specification, 15 original requirements, status matrix, frozen core list, and trust boundaries.
 - **Security Policy**: See [SECURITY.md](SECURITY.md) for vulnerability reporting and trust boundaries.
 - **Contributing & Conduct**: See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [CHANGELOG.md](CHANGELOG.md).
 - **Onboarding Guide**: See [docs/CALL_ME_ONBOARDING_GUIDE.md](docs/CALL_ME_ONBOARDING_GUIDE.md).
