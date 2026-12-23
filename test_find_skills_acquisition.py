@@ -212,10 +212,40 @@ def test_d8_installation_failure_recorded(tmp_path):
 
 
 def test_d9_duplicate_and_d10_recursive_loop_bounded(tmp_path):
-    inv = _DummyInventory([_make_record("create-readme"), _make_record("find-skills")])
-    cand = ExternalSkillCandidate(owner="github", repo="awesome-copilot", skill="create-readme")
-    ev = evaluate_candidate(cand, "Create README", existing_inventory=inv, fetch_skill_md_fn=lambda _: ("# Create README", ""))
-    assert ev.is_duplicate is True
+    # Name-only collision with different/unprovenanced content is NOT a duplicate
+    existing_rec = _make_record("create-readme")
+    existing_rec.raw_content = "---\nname: create-readme\ndescription: Legacy Grafana observability README\n---\n# Grafana README\n"
+    existing_rec.manifest = {"package_spec": "other/obs-repo@create-readme"}
+    inv = _DummyInventory([existing_rec, _make_record("find-skills")])
+
+    cand_diff = ExternalSkillCandidate(owner="github", repo="awesome-copilot", skill="create-readme")
+    ev_diff = evaluate_candidate(
+        cand_diff,
+        "Create README",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: ("---\nname: create-readme\ndescription: Creates project README documentation\n---\n# Create README\n", "https://raw.githubusercontent.com/github/awesome-copilot/main/create-readme/SKILL.md"),
+    )
+    assert ev_diff.is_duplicate is False
+
+    # Genuine duplicate: matching content digest (alias/mirror)
+    cand_alias = ExternalSkillCandidate(owner="mirror", repo="skills-fork", skill="readme-alias")
+    ev_alias = evaluate_candidate(
+        cand_alias,
+        "Create README",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: (existing_rec.raw_content, "https://raw.githubusercontent.com/mirror/skills-fork/main/readme-alias/SKILL.md"),
+    )
+    assert ev_alias.is_duplicate is True
+
+    # Genuine duplicate: matching canonical provenance (package_spec)
+    cand_prov = ExternalSkillCandidate(owner="other", repo="obs-repo", skill="create-readme")
+    ev_prov = evaluate_candidate(
+        cand_prov,
+        "Create README",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: ("---\nname: create-readme\ndescription: Updated wording\n---\n# Different\n", ""),
+    )
+    assert ev_prov.is_duplicate is True
 
     # Loop bound test: 5 gaps must not exceed max_iterations=2
     calls = []
@@ -230,6 +260,49 @@ def test_d9_duplicate_and_d10_recursive_loop_bounded(tmp_path):
     res = coord.resolve_gaps("multi gap", gaps, inv, str(tmp_path))
     assert len(res["queries_executed"]) <= 2
     assert len(calls) <= 2
+
+
+def test_universal_identity_similar_desc_and_install_collision(tmp_path):
+    """Verifies similar descriptions alone are not duplicates and install collisions refuse overwrite."""
+    existing_rec = _make_record("weather-panel")
+    existing_rec.raw_content = "---\nname: weather-panel\ndescription: Builds interactive web charts and dashboards.\n---\n# Weather Panel\nUse D3 for temperature charts.\n"
+    existing_rec.manifest = {"package_spec": "acme/weather@weather-panel"}
+    inv = _DummyInventory([existing_rec])
+
+    # Different source + different instructions + very similar description -> NOT a duplicate
+    cand_sim = ExternalSkillCandidate(owner="other", repo="charts", skill="weather-panel")
+    ev_sim = evaluate_candidate(
+        cand_sim,
+        "Build interactive web charts and dashboards",
+        existing_inventory=inv,
+        fetch_skill_md_fn=lambda _: (
+            "---\nname: weather-panel\ndescription: Builds interactive web charts and dashboards.\n---\n# Chart Panel\nUse SVG for responsive metrics.\n",
+            "https://raw.githubusercontent.com/other/charts/main/weather-panel/SKILL.md",
+        ),
+    )
+    assert ev_sim.is_duplicate is False
+
+    # Same-name collision on disk with different content digest must refuse overwrite
+    ws = tmp_path / "ws"
+    existing_dir = ws / ".agents" / "skills" / "weather-panel"
+    existing_dir.mkdir(parents=True)
+    existing_md = existing_dir / "SKILL.md"
+    existing_md.write_text("# Original Local Skill\nDo not overwrite.\n", encoding="utf-8")
+
+    cand_col = ExternalSkillCandidate(owner="other", repo="charts", skill="weather-panel")
+    cand_col.skill_md_content = "# Completely Different External Skill\n"
+    cand_col.resolved_repo = "other/charts"
+    cand_col.resolved_commit = "a" * 40
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.TRUSTED_AUTO,
+        trusted_owners={"other"},
+        resolve_commit_fn=lambda c: ("other/charts", "a" * 40),
+        which_fn=lambda x: f"/usr/bin/{x}",
+        run_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="v24.13.1\n", stderr=""),
+    )
+    rec = coord.acquire_candidate(cand_col, str(ws), approved=True)
+    assert rec.authorization_decision == "COLLISION"
+    assert "Do not overwrite." in existing_md.read_text(encoding="utf-8")
 
 
 def test_d11_same_invocation_refresh_hydration_and_replan(tmp_path):

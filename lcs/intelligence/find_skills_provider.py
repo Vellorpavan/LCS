@@ -419,6 +419,96 @@ def _default_fetch_skill_md(candidate: ExternalSkillCandidate, timeout: float = 
     return "", ""
 
 
+def _normalize_skill_digest(content: str) -> str:
+    """Computes a canonical SHA-256 digest over normalized SKILL.md text."""
+    return hashlib.sha256((content or "").strip().replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def _is_installed_duplicate(
+    candidate: ExternalSkillCandidate,
+    content: str,
+    md_url: str,
+    existing_inventory: Optional[Any],
+) -> Tuple[bool, str]:
+    """
+    Determines whether an external candidate is a genuine duplicate of an already-installed
+    capability using canonical source provenance or exact content digest — never name alone.
+    """
+    if existing_inventory is None or not hasattr(existing_inventory, "list_all"):
+        return False, ""
+
+    cand_spec = (candidate.package_spec or "").strip().lower()
+    cand_repo = (candidate.resolved_repo or f"{candidate.owner}/{candidate.repo}").strip().lower()
+    cand_commit = (candidate.resolved_commit or "").strip().lower()
+    cand_raw_digest = hashlib.sha256(content.encode("utf-8")).hexdigest() if content else ""
+    cand_norm_digest = _normalize_skill_digest(content) if content else ""
+    cand_url = (md_url or candidate.skills_sh_url or "").strip().lower()
+
+    for rec in existing_inventory.list_all():
+        prov = getattr(rec, "provenance", None)
+        rec_raw_content = getattr(rec, "raw_content", "") or ""
+        rec_source_path = getattr(prov, "source_path", None) or getattr(rec, "source_path", None)
+        rec_source_url = (
+            getattr(prov, "source_url", None)
+            or getattr(rec, "source_url", None)
+            or ""
+        ).strip().lower()
+        rec_manifest = getattr(rec, "manifest", None) or {}
+        if not isinstance(rec_manifest, dict):
+            rec_manifest = {}
+        rec_spec = str(
+            rec_manifest.get("package_spec")
+            or getattr(prov, "package_spec", "")
+            or ""
+        ).strip().lower()
+        rec_repo = str(
+            rec_manifest.get("resolved_repo")
+            or rec_manifest.get("source_repo")
+            or getattr(prov, "source_repo", "")
+            or ""
+        ).strip().lower()
+        rec_commit = str(
+            rec_manifest.get("resolved_commit")
+            or getattr(prov, "resolved_commit", "")
+            or ""
+        ).strip().lower()
+        rec_digest = str(
+            getattr(rec, "content_digest", None)
+            or getattr(rec, "source_digest", None)
+            or getattr(prov, "content_digest", None)
+            or ""
+        ).strip().lower()
+
+        # 1. Exact canonical source provenance match (spec / repo+skill / source URL)
+        if cand_spec and rec_spec and cand_spec == rec_spec:
+            if not (cand_commit and rec_commit) or cand_commit == rec_commit:
+                return True, f"Skill provenance '{candidate.package_spec}' already installed in inventory"
+        if cand_url and rec_source_url and cand_url == rec_source_url:
+            return True, f"Skill source URL '{md_url}' already installed in inventory"
+        if cand_repo and rec_repo and cand_repo == rec_repo and getattr(rec, "name", "").lower() == candidate.skill.lower():
+            if not (cand_commit and rec_commit) or cand_commit == rec_commit:
+                return True, f"Skill repository provenance '{cand_repo}@{candidate.skill}' already installed in inventory"
+
+        # 2. Exact content digest match (covers mirrors/aliases/forks with identical instructions)
+        if cand_norm_digest:
+            if rec_digest and rec_digest in (cand_raw_digest, cand_norm_digest):
+                return True, f"Identical SKILL.md content digest ({cand_norm_digest[:12]}) already installed"
+            if rec_raw_content:
+                rec_raw_d = hashlib.sha256(rec_raw_content.encode("utf-8")).hexdigest()
+                rec_norm_d = _normalize_skill_digest(rec_raw_content)
+                if cand_norm_digest == rec_norm_d or cand_raw_digest == rec_raw_d:
+                    return True, f"Identical SKILL.md content digest ({cand_norm_digest[:12]}) already installed"
+            if rec_source_path and os.path.isfile(str(rec_source_path)):
+                try:
+                    file_text = open(str(rec_source_path), "r", encoding="utf-8", errors="replace").read()
+                    if _normalize_skill_digest(file_text) == cand_norm_digest:
+                        return True, f"Identical SKILL.md content digest ({cand_norm_digest[:12]}) already installed at '{rec_source_path}'"
+                except OSError:
+                    pass
+
+    return False, ""
+
+
 def evaluate_candidate(
     candidate: ExternalSkillCandidate,
     requirement_text: str,
@@ -434,17 +524,17 @@ def evaluate_candidate(
     trusted = trusted_owners if trusted_owners is not None else DEFAULT_TRUSTED_OWNERS
     candidate.is_trusted_source = candidate.owner.lower() in {o.lower() for o in trusted}
 
-    # Check duplication against installed inventory
-    if existing_inventory is not None and hasattr(existing_inventory, "list_all"):
-        existing_names = {getattr(r, "name", "").lower() for r in existing_inventory.list_all()}
-        if candidate.skill.lower() in existing_names:
-            candidate.is_duplicate = True
-            candidate.rejection_reason = f"Skill '{candidate.skill}' already installed in inventory"
-
+    # Always fetch and inspect actual SKILL.md before duplicate or relevance decisions.
     fetcher = fetch_skill_md_fn or (lambda c: _default_fetch_skill_md(c, timeout=fetch_timeout))
     content, md_url = fetcher(candidate)
     candidate.skill_md_content = content
     candidate.skill_md_url = md_url
+
+    # Canonical provenance/content duplicate check (never name-only)
+    is_dup, dup_reason = _is_installed_duplicate(candidate, content, md_url, existing_inventory)
+    if is_dup:
+        candidate.is_duplicate = True
+        candidate.rejection_reason = dup_reason
 
     # Security / governance safety scan on SKILL.md
     if content:
@@ -685,6 +775,29 @@ class FindSkillsAcquisitionCoordinator:
             abs_ws = os.path.realpath(workspace_root)
             raw_skill_dir = os.path.join(abs_ws, ".agents", "skills", candidate.skill)
             preexisting_skill_dir = os.path.exists(raw_skill_dir) or os.path.islink(raw_skill_dir)
+            if preexisting_skill_dir and not os.path.islink(raw_skill_dir):
+                existing_md = os.path.join(raw_skill_dir, "SKILL.md")
+                if os.path.isfile(existing_md) and candidate.skill_md_content:
+                    try:
+                        existing_text = open(existing_md, "r", encoding="utf-8", errors="replace").read()
+                    except OSError:
+                        existing_text = ""
+                    if existing_text and _normalize_skill_digest(existing_text) != _normalize_skill_digest(candidate.skill_md_content):
+                        return AcquisitionReceipt(
+                            package_spec=candidate.package_spec,
+                            skill_name=candidate.skill,
+                            source_url=candidate.skills_sh_url,
+                            policy=self.policy.value,
+                            authorization_decision="COLLISION",
+                            command=cmd,
+                            resolved_repo=candidate.resolved_repo or None,
+                            resolved_commit=candidate.resolved_commit or None,
+                            scope=scope,
+                            error=(
+                                f"Same-name directory '.agents/skills/{candidate.skill}' already exists with "
+                                f"different content digest; refusing overwrite to prevent collision"
+                            ),
+                        )
             lock_path = os.path.join(abs_ws, "skills-lock.json")
             preexisting_lockfile = os.path.exists(lock_path)
 

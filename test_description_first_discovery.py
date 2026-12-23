@@ -794,6 +794,32 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             self.assertTrue(v_ok["sync_verified"], v_ok)
             self.assertTrue(v_ok["objective_fulfilled"], v_ok)
 
+    def test_18_implied_ui_dashboard_discovers_general_frontend_and_rejects_grafana(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "dashboard-builder",
+            "Build observability dashboards for Grafana, SigNoz, and Elasticsearch log alerts.",
+        )
+        _write_skill(
+            ws,
+            "web-ui-craft",
+            "Builds interactive frontend web interfaces, responsive charts, state management, and dashboard components.",
+        )
+        for i in range(25):
+            _write_skill(ws, f"noise-util-{i}", f"Unrelated batch file converter utility number {i}.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Build an interactive logistics shipment analytics dashboard",
+                workspace_root=ws,
+            )
+            sel_names = {s.get("capability_urn", "").split(":")[-1] for s in plan.get("steps") or []}
+            self.assertNotIn("dashboard-builder", sel_names, plan)
+            self.assertIn("web-ui-craft", sel_names, plan)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -136,6 +136,8 @@ TECHNICAL_SYNONYMS: Dict[str, List[str]] = {
 _CONCEPT_SYNONYM_GROUPS: Tuple[Tuple[str, ...], ...] = (
     ("video", "videos", "motion", "animation", "animated", "animate", "mp4", "storyboard"),
     ("chart", "charts", "graph", "plot", "visualization", "visualize", "diagram"),
+    ("dashboard", "dashboards", "analytics", "metrics", "kpi", "visualization", "visualize", "chart", "charts", "interface", "ui", "frontend"),
+    ("interactive", "interface", "ui", "ux", "frontend", "webapp", "component", "components", "web"),
     ("documentation", "docs", "readme", "runbook", "manual"),
     ("database", "sql", "schema", "migration", "migrations", "ddl"),
     ("3d", "three-dimensional", "webgl", "threejs"),

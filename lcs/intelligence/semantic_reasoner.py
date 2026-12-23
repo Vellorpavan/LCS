@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -715,6 +716,8 @@ class SemanticReasoner:
             ("documentation", "docs", "readme", "runbook", "manual"),
             ("3d", "three-dimensional", "webgl", "threejs"),
             ("website", "websites", "webapp", "webpage", "web", "frontend"),
+            ("dashboard", "dashboards", "analytics", "metrics", "kpi", "visualization", "visualize", "chart", "charts", "interface", "ui", "frontend"),
+            ("interactive", "interface", "ui", "ux", "frontend", "webapp", "component", "components", "web"),
             ("shopping", "ecommerce", "storefront", "store"),
         )
         _concept_map: Dict[str, Set[str]] = {}
@@ -894,6 +897,23 @@ class SemanticReasoner:
                 purpose_alignment="purpose_mismatch",
                 deliverable_role="none",
                 contradiction_reason="Capability concerns CLI permission escalation rather than objective deliverable.",
+                relevance_score=0.0,
+            )
+
+        # Output-modality guard: bash/shell wizard generators are not UI/web/application builders
+        if (
+            any(ph in desc_only_text for ph in ("interactive bash", "bash wizard", "shell wizard", "bash script that walks"))
+            and not any(
+                w in full_obj_words
+                for w in ("bash", "shell", "script", "cli", "secret", "secrets", "credential", "credentials", "provisioning", "wizard", "migration", "cutover")
+            )
+        ):
+            return EligibilityVerdict(
+                eligible=False,
+                matched_requirement=requirement_text,
+                purpose_alignment="output_modality_mismatch",
+                deliverable_role="none",
+                contradiction_reason="Bash/shell wizard script generator does not match non-shell application objective.",
                 relevance_score=0.0,
             )
 
@@ -1453,7 +1473,8 @@ class SemanticReasoner:
                 if len(all_records) <= 300:
                     fallback_pool = all_records
                 else:
-                    ret_pool = HybridSemanticRetriever.search(all_records, req.text, limit=30)
+                    adaptive_limit = min(120, max(50, len(all_records) // 10))
+                    ret_pool = HybridSemanticRetriever.search(all_records, req.text, limit=adaptive_limit)
                     ret_urns = {r.urn for r in ret_pool}
                     fallback_pool = list(ret_pool) + [r for r in ws_recs if r.urn not in ret_urns]
                 for m in fallback_pool:
@@ -1494,8 +1515,32 @@ class SemanticReasoner:
                 for mv in list(m_vocab):
                     m_vocab |= stem_token(mv)
 
-                if any(s.name.lower() == m.name.lower() for s in selected_by_urn.values()):
-                    existing_sel = next(s for s in selected_by_urn.values() if s.name.lower() == m.name.lower())
+                m_digest = (
+                    getattr(m, "content_digest", None)
+                    or getattr(m, "source_digest", None)
+                    or hashlib.sha256((getattr(m, "raw_content", "") or "").strip().encode("utf-8")).hexdigest()
+                    if (getattr(m, "content_digest", None) or getattr(m, "source_digest", None) or (getattr(m, "raw_content", "") or "").strip())
+                    else None
+                )
+                same_identity_sel = None
+                for s in selected_by_urn.values():
+                    if s.urn == m.urn:
+                        same_identity_sel = s
+                        break
+                    s_rec = next((r for r in all_records if r.urn == s.urn), None)
+                    if s_rec is not None and m_digest:
+                        s_digest = (
+                            getattr(s_rec, "content_digest", None)
+                            or getattr(s_rec, "source_digest", None)
+                            or hashlib.sha256((getattr(s_rec, "raw_content", "") or "").strip().encode("utf-8")).hexdigest()
+                            if (getattr(s_rec, "content_digest", None) or getattr(s_rec, "source_digest", None) or (getattr(s_rec, "raw_content", "") or "").strip())
+                            else None
+                        )
+                        if s_digest and s_digest == m_digest:
+                            same_identity_sel = s
+                            break
+                if same_identity_sel is not None:
+                    existing_sel = same_identity_sel
                     if req.id not in existing_sel.covers_requirements:
                         existing_sel.covers_requirements.append(req.id)
                     existing_sel.relevance_score = max(existing_sel.relevance_score, best_score)
