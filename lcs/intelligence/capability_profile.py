@@ -9,9 +9,13 @@ research/informational, analysis, documentation, and hybrid tasks.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Set, Tuple
+
+_PROFILE_CACHE: Dict[Tuple[Any, ...], "CapabilityProfile"] = {}
+_PROFILE_CACHE_MAX = 2048
 
 
 @dataclass
@@ -112,6 +116,13 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     raw = str(getattr(record, "raw_content", "") or "")
     tags = [str(t).lower() for t in (getattr(record, "tags", None) or [])]
     cats = [str(c).lower() for c in (getattr(record, "categories", None) or [])]
+    content_digest = getattr(record, "content_digest", None) or getattr(record, "source_digest", None)
+    if not content_digest:
+        content_digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest() if raw else ""
+    cache_key = (urn, name, str(rtype), desc, content_digest, tuple(tags), tuple(cats))
+    cached = _PROFILE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     combined = f"{desc} {raw} {name}".lower()
     fm_description = ""
@@ -276,7 +287,7 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     else:
         ordered_domains = sorted(domains)
 
-    return CapabilityProfile(
+    profile = CapabilityProfile(
         urn=urn,
         name=name,
         resource_type=str(rtype),
@@ -305,6 +316,10 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         supports_verification="verification" in domains,
         supports_documentation="documentation" in domains,
     )
+    if len(_PROFILE_CACHE) >= _PROFILE_CACHE_MAX:
+        _PROFILE_CACHE.pop(next(iter(_PROFILE_CACHE)), None)
+    _PROFILE_CACHE[cache_key] = profile
+    return profile
 
 
 def classify_objective_mode(objective: str) -> Dict[str, Any]:
