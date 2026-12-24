@@ -566,12 +566,14 @@ class SemanticReasoner:
                     continue
 
             skill_ctx_tokens = set(re.split(r"[^a-z0-9_+#]+", skill_ctx_lower))
+            # Deterministic order from agent name (never set iteration order).
+            m_name_ordered = [t for t in re.split(r"[^a-z0-9_+#]+", m_name) if t]
             m_name_anchors = [
-                t for t in m_name_tokens
+                t for t in m_name_ordered
                 if len(t) >= 2 and t not in _role_suffixes and t not in _generic_overlap_stop
             ]
             if m_name_anchors:
-                # Use exact token matching (never raw substring!) so short anchors like
+                # Exact token matching (never raw substring!) so short anchors like
                 # 'go' or 'gan' never falsely match 'good'/'logo'/'organic'/'elegant'.
                 _anchor_supported = any(
                     a in q_exp or a in skill_ctx_tokens or any(s in q_exp for s in TECHNICAL_SYNONYMS.get(a, []))
@@ -579,11 +581,11 @@ class SemanticReasoner:
                 )
                 if not _anchor_supported:
                     continue
-                # If an agent's name contains a specific domain/tech anchor not in the
-                # objective or skill tokens, reject it even if a generic synonym overlaps.
-                _primary_anchor = m_name_anchors[0]
-                if _primary_anchor not in q_exp and _primary_anchor not in skill_ctx_tokens and not any(
-                    s in q_exp for s in TECHNICAL_SYNONYMS.get(_primary_anchor, [])
+                # Check the first (most specific leading) domain anchor deterministically,
+                # ignoring generic role modifiers like 'dev'/'ops'/'doc'.
+                _lead_anchor = next((a for a in m_name_anchors if a not in {"dev", "ops", "doc", "docs", "ui", "ux"}), m_name_anchors[0])
+                if _lead_anchor not in q_exp and _lead_anchor not in skill_ctx_tokens and not any(
+                    s in q_exp for s in TECHNICAL_SYNONYMS.get(_lead_anchor, [])
                 ):
                     continue
 

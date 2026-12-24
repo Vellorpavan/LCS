@@ -423,16 +423,20 @@ class HybridSemanticRetriever:
         desc_matched_tokens = 0
         raw_matched_tokens = 0
         raw_bonus = 0.0
+        desc_or_meta_matched = 0
         sparse_desc = len(r_desc) < 40
         for token in query_tokens:
             variants = stem_token(token)
             token_matched = False
+            meta_matched = False
+            raw_matched = False
             is_gen_tok = token.lower() in _GENERIC_NAME_TOKS
 
             # Description match (primary functional signal)
             if any(v in r_desc_words for v in variants):
                 score += 10.0 if is_gen_tok else 20.0
                 token_matched = True
+                meta_matched = True
                 desc_matched_tokens += 1
             elif r_raw_full:
                 if r_raw_words is None:
@@ -446,31 +450,40 @@ class HybridSemanticRetriever:
                             pass
                 if r_raw_words and any(v in r_raw_words for v in variants):
                     raw_bonus += 9.0 if sparse_desc else 5.0
-                    token_matched = True
+                    raw_matched = True
                     raw_matched_tokens += 1
 
             # Name match (supporting identifier signal)
             if any(v in r_name_words for v in variants):
                 score += 8.0 if is_gen_tok else 28.0
                 token_matched = True
+                meta_matched = True
             elif any(any(v in w for w in r_name_words if len(v) >= 4) for v in variants):
                 score += 5.0 if is_gen_tok else 16.0
                 token_matched = True
+                meta_matched = True
 
             # Display name match (supporting identifier signal)
             if any(v in r_display_words for v in variants):
                 score += 5.0 if is_gen_tok else 18.0
                 token_matched = True
+                meta_matched = True
 
             # Tag match
             if r_tags and any(any(v == tag or v in tag for tag in r_tags) for v in variants):
                 score += 18.0
                 token_matched = True
+                meta_matched = True
 
-            if token_matched:
+            if meta_matched:
+                desc_or_meta_matched += 1
+            if token_matched or (sparse_desc and raw_matched):
                 all_matched_tokens += 1
 
-        score += min(raw_bonus, 30.0 if sparse_desc else 18.0)
+        # Description-first discovery: when a capability declares a real description,
+        # incidental body-only terms must not establish discovery eligibility on their own.
+        if sparse_desc or desc_or_meta_matched > 0:
+            score += min(raw_bonus, 30.0 if sparse_desc else 18.0)
 
         # Token coverage boost
         if query_tokens and all_matched_tokens > 0:

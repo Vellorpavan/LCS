@@ -126,7 +126,7 @@ class TestCallMeVerificationIntegrityNegative(unittest.TestCase):
         with patch("sys.stdout", new=StringIO()) as out:
             main_call_me([
                 "plan",
-                "Build telemetry service",
+                "Build Python telemetry service",
                 "--workspace", self.workspace,
                 "--format-json"
             ])
@@ -156,7 +156,7 @@ class TestCallMeVerificationIntegrityNegative(unittest.TestCase):
         with patch("sys.stdout", new=StringIO()) as out:
             main_call_me([
                 "plan",
-                "Build telemetry service",
+                "Build Python telemetry service",
                 "--workspace", self.workspace,
                 "--format-json"
             ])
@@ -180,7 +180,7 @@ class TestCallMeVerificationIntegrityNegative(unittest.TestCase):
         with patch("sys.stdout", new=StringIO()) as out:
             main_call_me([
                 "plan",
-                "Build telemetry service",
+                "Build Python telemetry service",
                 "--workspace", self.workspace,
                 "--format-json"
             ])
@@ -272,7 +272,7 @@ class TestCallMeVerificationIntegrityNegative(unittest.TestCase):
         with patch("sys.stdout", new=StringIO()) as out:
             main_call_me([
                 "plan",
-                "Build telemetry service",
+                "Build Python telemetry service",
                 "--workspace", self.workspace,
                 "--format-json"
             ])
@@ -465,7 +465,7 @@ sys.exit(0)
         with patch("sys.stdout", new=StringIO()) as out:
             main_call_me([
                 "plan",
-                "Build telemetry service",
+                "Build Python telemetry service",
                 "--workspace", self.workspace,
                 "--format-json"
             ])
