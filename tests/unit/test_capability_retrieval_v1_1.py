@@ -50,13 +50,13 @@ def populated_lcs_context():
         )
 
         servers = [
-            ("doc-tools", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))),
-            ("geo-tools", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "integration_tests/independent_mcp_server.py"))),
-            ("sdk-analytics", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "integration_tests/mcp_sdk_server.py"))),
-            ("crypto-security", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/crypto_security_server.py"))),
-            ("system-devops", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/system_devops_server.py"))),
-            ("git-vcs", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/git_vcs_server.py"))),
-            ("data-transform", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/data_transform_server.py")))
+            ("doc-tools", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mcp_test_server_fixture.py"))),
+            ("geo-tools", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "integration_tests/independent_mcp_server.py"))),
+            ("sdk-analytics", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "integration_tests/mcp_sdk_server.py"))),
+            ("crypto-security", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "evaluation_fixtures/crypto_security_server.py"))),
+            ("system-devops", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "evaluation_fixtures/system_devops_server.py"))),
+            ("git-vcs", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "evaluation_fixtures/git_vcs_server.py"))),
+            ("data-transform", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "evaluation_fixtures/data_transform_server.py")))
         ]
 
         for s_name, s_rel in servers:

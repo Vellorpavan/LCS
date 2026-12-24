@@ -21,7 +21,7 @@ import pytest
 @pytest.fixture(scope="module")
 def built_wheel(tmp_path_factory):
     """Builds a fresh wheel from an isolated copy of the repository source."""
-    repo_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     src_dir = tmp_path_factory.mktemp("isolated_src")
     dist_dir = tmp_path_factory.mktemp("dist")
 
@@ -47,7 +47,7 @@ def built_wheel(tmp_path_factory):
 
 def test_portable_clean_venv_installation(built_wheel):
     """Tests installing the wheel into a completely isolated venv outside the checkout."""
-    repo_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
     with tempfile.TemporaryDirectory() as td:
         venv_dir = os.path.join(td, "venv")
