@@ -1719,6 +1719,8 @@ class LCSCoreBridge:
         workspace_root: Optional[str] = None,
         applied_workflow_steps: Optional[List[str]] = None,
         resources_used: Optional[List[str]] = None,
+        started_at: Optional[str] = None,
+        completed_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Records actual specialist execution evidence linked to an authoritative DAG step,
@@ -1813,6 +1815,23 @@ class LCSCoreBridge:
 
         step_hist = list(exec_history.get(step_id) or [])
         attempt_index = len(step_hist) + 1
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        def _norm_ts(raw_ts: Optional[str]) -> Optional[datetime.datetime]:
+            if not raw_ts or not str(raw_ts).strip():
+                return None
+            dt = datetime.datetime.fromisoformat(str(raw_ts).strip().replace("Z", "+00:00"))
+            return dt.replace(tzinfo=datetime.timezone.utc) if dt.tzinfo is None else dt
+
+        try:
+            start_dt_val = _norm_ts(started_at)
+            end_dt_val = _norm_ts(completed_at) if completed_at is not None else _norm_ts(now_iso)
+        except Exception as exc:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": f"Malformed execution timestamp: {exc}"}
+        if start_dt_val is not None and end_dt_val is not None and start_dt_val > end_dt_val:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": "Invalid execution interval: started_at must not exceed completed_at."}
+        eff_started_at = start_dt_val.isoformat() if start_dt_val is not None else None
+        eff_completed_at = end_dt_val.isoformat() if end_dt_val is not None else now_iso
 
         record = {
             "attempt_index": attempt_index,
@@ -1839,7 +1858,9 @@ class LCSCoreBridge:
             "instructions_applied": bool(instructions_applied),
             "applied_workflow_steps": list(applied_workflow_steps) if applied_workflow_steps is not None else None,
             "resources_used": list(resources_used) if resources_used is not None else None,
-            "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "started_at": eff_started_at,
+            "completed_at": eff_completed_at,
+            "recorded_at": eff_completed_at,
         }
         step_hist.append(record)
         exec_history[step_id] = step_hist

@@ -1600,6 +1600,7 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 topic="safe_mod_api",
                 payload={"function": "val", "returns": 42},
                 target_roles=[st1["role"]],
+                plan_revision=0,
             )
 
             r2_fail = ctx.call_me.record_step_execution(

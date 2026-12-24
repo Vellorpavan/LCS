@@ -622,8 +622,14 @@ class ProjectContractManager:
             target_ids = {c.get("contribution_id") for c in self.get_relevant_context(role, run_id=run_id) if c.get("contribution_id")}
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         active_run_id = (run_id or self.contract.get("authoritative_run_id") or "").strip() or None
+        contrib_rev_map = {
+            c.get("contribution_id"): c.get("plan_revision")
+            for c in (board.get("contributions") or [])
+            if isinstance(c, dict) and c.get("contribution_id")
+        }
         acked = []
         for cid in sorted(target_ids):
+            eff_rev = plan_revision if plan_revision is not None else contrib_rev_map.get(cid)
             deliveries.append({
                 "contribution_id": cid,
                 "role": role,
@@ -633,7 +639,7 @@ class ProjectContractManager:
                 "delivery_state": "CONSUMED" if is_specialist_ack else "DELIVERED",
                 "ack_provenance": resolved_prov,
                 "caller_role": caller_role or ("specialist" if is_specialist_ack else "coordinator"),
-                "plan_revision": plan_revision,
+                "plan_revision": eff_rev,
                 "run_id": active_run_id,
                 "contract_version": self.version,
                 "acknowledged": is_specialist_ack,

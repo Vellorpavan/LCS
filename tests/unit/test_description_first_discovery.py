@@ -965,6 +965,132 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             self.assertTrue(v_ok["orchestration_verified"], v_ok)
             self.assertTrue(v_ok["objective_fulfilled"], v_ok)
 
+    def test_20_execution_attempt_active_interval_and_mandatory_fields(self) -> None:
+        import datetime as _dt
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "k8s-helper", "Designs Kubernetes cluster ingress and deployments.")
+        _write_skill(ws, "doc-helper", "Authors concise operator documentation and runbooks.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Configure Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "step_id": "step-1-k8s", "role": "k8s-eng", "expected_deliverables": ["k8s.yaml"]},
+                            {"urn": by_name["doc-helper"].urn, "step_id": "step-2-doc", "role": "doc-eng", "expected_deliverables": ["RUNBOOK.md"]},
+                        ]
+                    }
+                },
+            )
+            run_id = plan["request_id"]
+            for name, content in (("k8s.yaml", "kind: Ingress\n"), ("RUNBOOK.md", "# Runbook\n")):
+                with open(os.path.join(ws, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+
+            t0 = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=1)
+            iso = lambda s: (t0 + _dt.timedelta(seconds=s)).isoformat()
+
+            # Inverted interval (started_at > completed_at) must be rejected
+            bad_inv = ci.record_step_execution(
+                run_id=run_id, step_id="step-1-k8s", actual_role="k8s-eng",
+                invocation_id="inv-c20-k8s", instructions_supplied=True, instructions_applied=True,
+                started_at=iso(20), completed_at=iso(10), workspace_root=ws,
+            )
+            self.assertEqual(bad_inv["status"], "EXECUTION_RECORD_REJECTED")
+
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-1-k8s", actual_role="k8s-eng",
+                invocation_id="inv-c20-k8s", instructions_supplied=True, instructions_applied=True,
+                started_at=iso(0), completed_at=iso(30), workspace_root=ws,
+            )
+            # Attempt 1: [0, 30], Attempt 2 (reactivation): [60, 90]
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-2-doc", actual_role="doc-eng",
+                invocation_id="inv-c20-doc", instructions_supplied=True, instructions_applied=True,
+                started_at=iso(0), completed_at=iso(30), workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-2-doc", actual_role="doc-eng",
+                invocation_id="inv-c20-doc", attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True,
+                started_at=iso(60), completed_at=iso(90), workspace_root=ws,
+            )
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c20",
+                reviewed_files=["k8s.yaml", "RUNBOOK.md"], decision="APPROVE", workspace_root=ws,
+            )
+
+            mgr = ProjectContractManager(ws)
+            base_contrib = {
+                "contribution_id": "ctb-c20-1",
+                "contributor_role": "k8s-eng",
+                "invocation_id": "inv-c20-k8s",
+                "kind": "evidence",
+                "topic": "ingress_schema",
+                "payload": {"path": "k8s.yaml"},
+                "affects_components": ["RUNBOOK.md"],
+                "target_roles": ["doc-eng"],
+                "run_id": run_id,
+                "plan_revision": 0,
+                "contract_version": mgr.version,
+                "timestamp": iso(20),
+            }
+            base_deliv = {
+                "contribution_id": "ctb-c20-1",
+                "role": "doc-eng",
+                "invocation_id": "inv-c20-doc",
+                "consumed_by_invocation_id": "inv-c20-doc",
+                "step_id": "step-2-doc",
+                "attempt_index": 2,
+                "consumed_at": iso(75),
+                "timestamp": iso(75),
+                "delivery_state": "CONSUMED",
+                "ack_provenance": "specialist_invocation",
+                "caller_role": "specialist",
+                "plan_revision": 0,
+                "run_id": run_id,
+                "acknowledged": True,
+            }
+
+            def _verify_with(c_over=None, d_over=None):
+                c_obj = dict(base_contrib)
+                d_obj = dict(base_deliv)
+                if c_over:
+                    c_obj.update(c_over)
+                if d_over:
+                    d_obj.update(d_over)
+                mgr.contract["collective_board"] = {
+                    "contributions": [c_obj],
+                    "deliveries": [d_obj],
+                    "replans": [],
+                }
+                mgr._save()
+                return ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+
+            # Missing mandatory contribution fields -> fail closed
+            self.assertFalse(_verify_with(c_over={"run_id": None})["sync_verified"])
+            self.assertFalse(_verify_with(c_over={"plan_revision": None})["sync_verified"])
+            self.assertFalse(_verify_with(c_over={"timestamp": None})["sync_verified"])
+            # Missing mandatory delivery fields -> fail closed
+            self.assertFalse(_verify_with(d_over={"run_id": None})["sync_verified"])
+            self.assertFalse(_verify_with(d_over={"plan_revision": None})["sync_verified"])
+            # Gap between attempt 1 [0,30] and attempt 2 [60,90] -> fail closed
+            self.assertFalse(_verify_with(d_over={"consumed_at": iso(45), "timestamp": iso(45)})["sync_verified"])
+            # Wrong step_id / attempt_index -> fail closed
+            self.assertFalse(_verify_with(d_over={"step_id": "step-1-k8s"})["sync_verified"])
+            self.assertFalse(_verify_with(d_over={"attempt_index": 1})["sync_verified"])
+            # Valid inside attempt 2 [60,90] matching all identities -> PASS
+            v_ok = _verify_with()
+            self.assertTrue(v_ok["sync_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

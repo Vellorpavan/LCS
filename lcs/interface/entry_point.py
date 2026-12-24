@@ -612,7 +612,7 @@ class CallMeInterface:
             recorded_inv_to_role: Dict[str, str] = {}
             recorded_roles: set = set()
             step_effective_role: Dict[str, str] = {}
-            inv_role_latest_dt: Dict[Tuple[str, str], _dt.datetime] = {}
+            inv_role_intervals: Dict[Tuple[str, str], List[Tuple[Optional[_dt.datetime], _dt.datetime, str, Optional[int]]]] = {}
             latest_non_review_dt = None
             planned_roles = {
                 st.get("role") for st in p_steps_eval
@@ -636,14 +636,16 @@ class CallMeInterface:
                             recorded_roles.add(arole)
                             if sid and (not rec.get("substituted") or str(rec.get("substitution_reason") or "").strip()):
                                 step_effective_role[sid] = arole
-                        if inv and arole and rec.get("recorded_at"):
-                            rdt_inv = _parse_iso_utc(rec.get("recorded_at"))
-                            if rdt_inv is not None:
-                                key_ir = (inv, arole)
-                                if key_ir not in inv_role_latest_dt or rdt_inv > inv_role_latest_dt[key_ir]:
-                                    inv_role_latest_dt[key_ir] = rdt_inv
-                        if "review" not in str(sid or "").lower() and rec.get("recorded_at"):
-                            rdt = _parse_iso_utc(rec.get("recorded_at"))
+                        end_ts_raw = rec.get("completed_at") or rec.get("recorded_at")
+                        if inv and arole and end_ts_raw:
+                            rdt_end = _parse_iso_utc(end_ts_raw)
+                            rdt_start = _parse_iso_utc(rec.get("started_at")) if rec.get("started_at") else None
+                            if rdt_end is not None and (rdt_start is None or rdt_start <= rdt_end):
+                                inv_role_intervals.setdefault((inv, arole), []).append(
+                                    (rdt_start, rdt_end, str(sid or ""), rec.get("attempt_index"))
+                                )
+                        if "review" not in str(sid or "").lower() and end_ts_raw:
+                            rdt = _parse_iso_utc(end_ts_raw)
                             if rdt is not None and (latest_non_review_dt is None or rdt > latest_non_review_dt):
                                 latest_non_review_dt = rdt
 
@@ -676,11 +678,11 @@ class CallMeInterface:
             for c in collective_contribs:
                 if not isinstance(c, dict):
                     continue
-                c_run = c.get("run_id")
-                if c_run and c_run != run_id:
+                c_run = str(c.get("run_id") or "").strip()
+                if not c_run or c_run != run_id:
                     continue
                 c_rev = c.get("plan_revision")
-                if c_rev is not None and c_rev != p_rev_eval:
+                if c_rev is None or c_rev != p_rev_eval:
                     continue
                 c_ver = c.get("contract_version")
                 if c_ver is not None and contract_ver_current is not None and (c_ver < 1 or c_ver > contract_ver_current):
@@ -707,7 +709,7 @@ class CallMeInterface:
                     continue
                 if not targets_c and not affects_c and topic_c.lower() in _TOKEN_TOPICS:
                     continue
-                if c.get("timestamp") is not None and _parse_iso_utc(c.get("timestamp")) is None:
+                if _parse_iso_utc(c.get("timestamp")) is None:
                     continue
                 valid_collective_contribs.append(c)
 
@@ -733,10 +735,11 @@ class CallMeInterface:
                     d_inv = str(d.get("invocation_id") or "").strip()
                     if not d_cid or not d_role:
                         continue
-                    if d.get("run_id") and d.get("run_id") != run_id:
+                    d_run = str(d.get("run_id") or "").strip()
+                    if not d_run or d_run != run_id:
                         continue
                     d_rev = d.get("plan_revision")
-                    if d_rev is not None and d_rev != p_rev_eval:
+                    if d_rev is None or d_rev != p_rev_eval:
                         continue
                     if d.get("ack_provenance") != "specialist_invocation":
                         continue
@@ -752,17 +755,26 @@ class CallMeInterface:
                     if not consumed_inv or consumed_inv != d_inv:
                         continue
                     # Enforce strict fail-closed execution chronology bound to the exact
-                    # (invocation_id, role) pair, active/reactivated execution window, and
-                    # contribution publication timestamp.
+                    # (invocation_id, role) active/reactivated execution interval (and optional
+                    # step_id / attempt_index), plus mandatory contribution publication time.
                     ack_ts = d.get("consumed_at") or d.get("timestamp")
                     ack_dt = _parse_iso_utc(ack_ts)
                     if ack_dt is None:
                         continue
-                    inv_dt = inv_role_latest_dt.get((consumed_inv, d_role))
-                    if inv_dt is None or ack_dt > inv_dt:
-                        continue
                     pub_dt = contrib_pub_dt.get(d_cid)
-                    if pub_dt is not None and ack_dt < pub_dt:
+                    if pub_dt is None or ack_dt < pub_dt:
+                        continue
+                    d_step = str(d.get("step_id") or "").strip() or None
+                    d_attempt = d.get("attempt_index")
+                    intervals = inv_role_intervals.get((consumed_inv, d_role)) or []
+                    in_authorized_interval = any(
+                        (s_dt is None or ack_dt >= s_dt)
+                        and ack_dt <= e_dt
+                        and (d_step is None or iv_step == d_step)
+                        and (d_attempt is None or iv_att == d_attempt)
+                        for s_dt, e_dt, iv_step, iv_att in intervals
+                    )
+                    if not in_authorized_interval:
                         continue
                     delivered_pairs.add((d_cid, d_role))
 
@@ -1046,6 +1058,8 @@ class CallMeInterface:
         workspace_root: Optional[str] = None,
         applied_workflow_steps: Optional[List[str]] = None,
         resources_used: Optional[List[str]] = None,
+        started_at: Optional[str] = None,
+        completed_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Records specialist execution evidence linked to an authoritative DAG step."""
         return self.bridge.record_step_execution(
@@ -1062,6 +1076,8 @@ class CallMeInterface:
             workspace_root=workspace_root,
             applied_workflow_steps=applied_workflow_steps,
             resources_used=resources_used,
+            started_at=started_at,
+            completed_at=completed_at,
         )
 
     def record_independent_review(
