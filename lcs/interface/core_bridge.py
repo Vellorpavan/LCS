@@ -763,12 +763,14 @@ class LCSCoreBridge:
                         is_compatible_fn=self._is_capability_compatible_with_host,
                     )
                 else:
+                    _req_max_steps = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+                    _eff_max_steps = _req_max_steps if isinstance(_req_max_steps, int) and _req_max_steps > 0 else 100
                     reasoning_res = SemanticReasoner.reason_locally(
                         objective=query,
                         inventory=self.ctx.inventory,
                         active_host=active_host,
                         is_compatible_fn=self._is_capability_compatible_with_host,
-                        max_steps=8,
+                        max_steps=_eff_max_steps,
                     )
                 acquisition_report = None
                 skip_external_acq = bool(host_decision) and not (initial_inputs or {}).get("force_acquisition")
@@ -811,12 +813,14 @@ class LCSCoreBridge:
                                     logger.debug(f"Post-acquisition inventory refresh warning: {ref_err}")
                                 acquisition_report["final_capability_count"] = self.ctx.inventory.total_count
                                 if not host_decision:
+                                    _req_max_steps = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+                                    _eff_max_steps = _req_max_steps if isinstance(_req_max_steps, int) and _req_max_steps > 0 else 100
                                     reasoning_res = SemanticReasoner.reason_locally(
                                         objective=query,
                                         inventory=self.ctx.inventory,
                                         active_host=active_host,
                                         is_compatible_fn=self._is_capability_compatible_with_host,
-                                        max_steps=8,
+                                        max_steps=_eff_max_steps,
                                     )
                     except Exception as acq_err:
                         logger.warning(f"External Find Skills acquisition skipped: {acq_err}")
