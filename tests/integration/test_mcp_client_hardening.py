@@ -37,7 +37,7 @@ from capability_registry_v2b import CapabilityRegistrationService
 from interface_policy_v2b import InterfacePolicyService, InterfaceTrustPolicy
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
-FIXTURE_PATH = os.path.join(_DIR, "mcp_test_server_fixture.py")
+FIXTURE_PATH = os.path.abspath(os.path.join(_DIR, "..", "..", "mcp_test_server_fixture.py"))
 
 
 def test_01_normal_mcp_initialization_and_discovery():

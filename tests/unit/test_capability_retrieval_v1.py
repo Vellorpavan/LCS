@@ -58,7 +58,7 @@ def isolated_lcs_env():
         )
 
         # 1. Discover document tools
-        s1 = os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")
+        s1 = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
         ctx.discovery_pipeline.discover_and_register_mcp_server(
             command=[sys.executable, s1],
             server_name="doc-tools",
@@ -66,7 +66,7 @@ def isolated_lcs_env():
         )
 
         # 2. Discover spatial geo tools
-        s2 = os.path.join(CURRENT_DIR, "integration_tests", "independent_mcp_server.py")
+        s2 = os.path.join(CURRENT_DIR, "..", "..", "integration_tests", "independent_mcp_server.py")
         ctx.discovery_pipeline.discover_and_register_mcp_server(
             command=[sys.executable, s2],
             server_name="geo-tools",
@@ -74,7 +74,7 @@ def isolated_lcs_env():
         )
 
         # 3. Discover SDK analytics tools
-        s3 = os.path.join(CURRENT_DIR, "integration_tests", "mcp_sdk_server.py")
+        s3 = os.path.join(CURRENT_DIR, "..", "..", "integration_tests", "mcp_sdk_server.py")
         ctx.discovery_pipeline.discover_and_register_mcp_server(
             command=[sys.executable, s3],
             server_name="sdk-analytics",

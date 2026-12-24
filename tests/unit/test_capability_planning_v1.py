@@ -57,10 +57,10 @@ def planning_context():
         )
 
         servers = [
-            ("git-vcs", "evaluation_fixtures/git_vcs_server.py"),
-            ("crypto-security", "evaluation_fixtures/crypto_security_server.py"),
-            ("system-devops", "evaluation_fixtures/system_devops_server.py"),
-            ("data-transform", "evaluation_fixtures/data_transform_server.py")
+            ("git-vcs", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/git_vcs_server.py"))),
+            ("crypto-security", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/crypto_security_server.py"))),
+            ("system-devops", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/system_devops_server.py"))),
+            ("data-transform", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/data_transform_server.py")))
         ]
 
         for s_name, s_rel in servers:

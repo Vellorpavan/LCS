@@ -421,7 +421,7 @@ def test_07_clean_wheel_build_and_simulated_cross_platform_install(tmp_path):
     Build the final release candidate wheel, audit package contents,
     and verify isolated execution in a clean virtual environment.
     """
-    repo_root = os.path.abspath(os.path.dirname(__file__))
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     dist_dir = str(tmp_path / "dist_stage5")
     os.makedirs(dist_dir, exist_ok=True)
 

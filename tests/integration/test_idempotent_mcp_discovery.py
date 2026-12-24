@@ -113,7 +113,7 @@ def test_01_triple_discovery_idempotency_and_counts():
     with tempfile.TemporaryDirectory() as tmp_dir:
         conn, cas_engine, cap_srv, iface_srv, idx_srv, pipe, db_path, cas_root, ks_dir, anchor = init_isolated_env(tmp_dir)
         try:
-            server_cmd = [sys.executable, os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")]
+            server_cmd = [sys.executable, os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))]
             server_name = "test-doc-tools"
             policy = InterfaceTrustPolicy(
                 policy_name="test-policy",
@@ -173,7 +173,7 @@ def test_02_preservation_of_original_timestamps():
     with tempfile.TemporaryDirectory() as tmp_dir:
         conn, cas_engine, cap_srv, iface_srv, idx_srv, pipe, db_path, cas_root, ks_dir, anchor = init_isolated_env(tmp_dir)
         try:
-            server_cmd = [sys.executable, os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")]
+            server_cmd = [sys.executable, os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))]
             server_name = "test-doc-tools"
             policy = InterfaceTrustPolicy(
                 policy_name="test-policy",
@@ -452,7 +452,7 @@ def test_05_attestation_verification_after_repeated_discovery():
         conn_restarted = None
         cas_restarted = None
         try:
-            server_cmd = [sys.executable, os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")]
+            server_cmd = [sys.executable, os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))]
             server_name = "test-doc-tools"
             policy = InterfaceTrustPolicy(
                 policy_name="test-policy",
@@ -512,7 +512,7 @@ def test_06_search_integrity_across_repeated_discovery():
     with tempfile.TemporaryDirectory() as tmp_dir:
         conn, cas_engine, cap_srv, iface_srv, idx_srv, pipe, db_path, cas_root, ks_dir, anchor = init_isolated_env(tmp_dir)
         try:
-            server_cmd = [sys.executable, os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")]
+            server_cmd = [sys.executable, os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))]
             server_name = "test-doc-tools"
             policy = InterfaceTrustPolicy(
                 policy_name="test-policy",

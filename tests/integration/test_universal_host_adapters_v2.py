@@ -476,7 +476,7 @@ def test_fresh_shell_executable_resolution_regression(test_workspace, monkeypatc
         clean_path = f"{tmp_bin}:/usr/bin:/bin"
         python_cmd = "python3"
 
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__)))
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     env_clean = os.environ.copy()
     env_clean["PATH"] = clean_path
     existing_pp = env_clean.get("PYTHONPATH", "")

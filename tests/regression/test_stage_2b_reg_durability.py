@@ -32,7 +32,7 @@ from cas_storage_engine_v2b import (CASStagingCleanupError, CASSecurityViolation
     CASPartialWriteError
 )
 
-SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "lcs_schema_v2b.sql")
+SCHEMA_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lcs_schema_v2b.sql"))
 
 def init_db(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, isolation_level=None)

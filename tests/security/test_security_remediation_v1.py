@@ -28,7 +28,7 @@ from lcs.mcp_server import LCSMCPServer
 
 def test_01_gitignore_covers_cryptographic_keys():
     """Confirms that .gitignore explicitly ignores keystores, keys, and key_ring.json."""
-    gitignore_path = os.path.join(os.path.dirname(__file__), ".gitignore")
+    gitignore_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".gitignore"))
     with open(gitignore_path, "r", encoding="utf-8") as f:
         content = f.read()
 

@@ -49,7 +49,7 @@ def test_env():
     os.makedirs(key_dir, exist_ok=True)
 
     # Initialize full migrations so all relational & CAS tables exist
-    schema_dir = os.path.join(os.path.dirname(__file__), "lcs", "schemas")
+    schema_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lcs", "schemas"))
     mgr = MigrationManager(db_path=db_path, schema_dir=schema_dir)
     mgr.apply_pending()
     conn = mgr.get_connection()

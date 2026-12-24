@@ -100,9 +100,9 @@ def governance_fixture():
         )
 
         servers = [
-            ("git-vcs", "evaluation_fixtures/git_vcs_server.py"),
-            ("system-devops", "evaluation_fixtures/system_devops_server.py"),
-            ("crypto-security", "evaluation_fixtures/crypto_security_server.py")
+            ("git-vcs", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/git_vcs_server.py"))),
+            ("system-devops", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/system_devops_server.py"))),
+            ("crypto-security", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/crypto_security_server.py")))
         ]
 
         for srv_name, rel_path in servers:

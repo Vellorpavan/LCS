@@ -373,7 +373,7 @@ def test_mcp_external_process_stdio_jsonrpc_handshake_and_invocation(workspace_e
     env = os.environ.copy()
     env["LCS_USER_HOME"] = home
     env["HOME"] = home
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__)))
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     env["PYTHONPATH"] = f"{repo_root}:{env.get('PYTHONPATH', '')}"
 
     proc = subprocess.Popen(
@@ -527,7 +527,7 @@ def test_clean_wheel_build_and_isolated_shell_invocation(workspace_env, tmp_path
     Builds the LCS wheel in an isolated directory, installs it in a fresh virtualenv,
     and proves that 'lcs' and MCP server run cleanly from external shells.
     """
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__)))
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     dist_dir = str(tmp_path / "dist")
     clean_venv = str(tmp_path / "clean_venv")
 

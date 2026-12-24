@@ -524,7 +524,7 @@ def test_10_clean_wheel_build_contents_audit_and_isolated_install(tmp_path):
     Build clean wheel from source, inspect archive contents (no .git, no tests, no .pyc),
     and verify installation in an isolated virtual environment.
     """
-    repo_root = os.path.abspath(os.path.dirname(__file__))
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     dist_dir = str(tmp_path / "dist")
     os.makedirs(dist_dir, exist_ok=True)
 

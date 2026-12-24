@@ -126,8 +126,8 @@ def populated_lcs_context():
 
         proj_root = os.path.dirname(os.path.abspath(__file__))
         servers = [
-            ("git-vcs", "evaluation_fixtures/git_vcs_server.py"),
-            ("crypto-security", "evaluation_fixtures/crypto_security_server.py")
+            ("git-vcs", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/git_vcs_server.py"))),
+            ("crypto-security", os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures/crypto_security_server.py")))
         ]
 
         for s_name, s_rel in servers:

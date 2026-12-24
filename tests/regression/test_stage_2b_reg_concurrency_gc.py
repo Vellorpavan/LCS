@@ -23,7 +23,7 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(__file__))
 from cas_storage_engine_v2b import SecureCASStorageEngine, CASPublicationConflictError, CASSecurityViolationError, CASDeletionError
 
-SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "lcs_schema_v2b.sql")
+SCHEMA_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lcs_schema_v2b.sql"))
 
 def create_lcs_connection(db_path: str, timeout: float = 10.0, isolation_level: Optional[str] = None) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=timeout, isolation_level=isolation_level)

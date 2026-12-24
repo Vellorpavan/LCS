@@ -135,7 +135,7 @@ def test_02_fts5_index_rebuild_from_authoritative_storage():
 
 def test_03_mcp_handshake_and_pagination():
     print("--- Test 03: MCP Handshake & tools/list Pagination Traversal ---")
-    server_script = os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")
+    server_script = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
     cmd = [sys.executable, server_script]
 
     with MCPDiscoveryClient(cmd, "test-doc-server") as client:
@@ -151,7 +151,7 @@ def test_03_mcp_handshake_and_pagination():
 
 def test_04_mcp_tools_call_strictly_rejected():
     print("--- Test 04: MCP tools/call Strictly Rejected (Out of Scope Guard) ---")
-    server_script = os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")
+    server_script = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
     cmd = [sys.executable, server_script]
 
     with MCPDiscoveryClient(cmd, "test-guard-server") as client:
@@ -206,7 +206,7 @@ def test_06_end_to_end_pipeline():
     with tempfile.TemporaryDirectory() as tmp_dir:
         conn, engine, cap_srv, iface_srv, idx_srv, pipe, anchor = init_m4_test_env(tmp_dir)
 
-        server_script = os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")
+        server_script = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
         cmd = [sys.executable, server_script]
 
         policy = InterfaceTrustPolicy(
@@ -238,7 +238,7 @@ def test_07_zero_trust_policy_rejection_in_search():
     with tempfile.TemporaryDirectory() as tmp_dir:
         conn, engine, cap_srv, iface_srv, idx_srv, pipe, anchor = init_m4_test_env(tmp_dir)
 
-        server_script = os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")
+        server_script = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
         cmd = [sys.executable, server_script]
 
         # Policy that requires min_interface_version = 2 (our interface is v1)
@@ -310,7 +310,7 @@ def test_10_mcp_server_registry_persistence():
     with tempfile.TemporaryDirectory() as tmp_dir:
         conn, engine, cap_srv, iface_srv, idx_srv, pipe, anchor = init_m4_test_env(tmp_dir)
 
-        server_script = os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py")
+        server_script = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
         cmd = [sys.executable, server_script]
         policy = InterfaceTrustPolicy("policy", min_interface_version=1)
 
