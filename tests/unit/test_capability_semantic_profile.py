@@ -464,3 +464,47 @@ def test_10_cli_formatting_and_terminal_output(profile_test_env):
     assert "Source Interface:    urn:lcs:interface:cli.test:tools-v1 [EXPLICIT]" in text
     assert "Attestation ID:      att_test_12345" in text
     assert "Policy Decision:     VERIFIED" in text
+
+
+def test_11_profile_cache_mutation_isolation_and_stale_digest_safety():
+    """Verifies cached CapabilityProfile returns defensive copies, hashes real raw_content, and is thread-safe."""
+    from types import SimpleNamespace
+    from concurrent.futures import ThreadPoolExecutor
+    from lcs.intelligence.capability_profile import extract_capability_profile
+
+    rec_v1 = SimpleNamespace(
+        urn="urn:lcs:skill:test:cache-hard",
+        name="cache-hard",
+        resource_type="skill",
+        description="Initial backend API skill",
+        raw_content="# Backend\nStep 1: Design REST API\n",
+        content_digest="stale-digest-constant",
+        tags=["api"],
+        categories=["backend"],
+    )
+    p1 = extract_capability_profile(rec_v1)
+    p1.domains.append("MUTATED")
+    p1.resources.append("hacked.sh")
+    p2 = extract_capability_profile(rec_v1)
+    assert "MUTATED" not in p2.domains
+    assert "hacked.sh" not in p2.resources
+
+    # Same stale supplied content_digest, different actual raw_content -> must NOT reuse obsolete profile
+    rec_v2 = SimpleNamespace(
+        urn="urn:lcs:skill:test:cache-hard",
+        name="cache-hard",
+        resource_type="skill",
+        description="Initial backend API skill",
+        raw_content="# Security\nUses scripts/audit.sh for OWASP checks.\n",
+        content_digest="stale-digest-constant",
+        tags=["api"],
+        categories=["backend"],
+    )
+    p3 = extract_capability_profile(rec_v2)
+    assert any("audit.sh" in r for r in p3.resources)
+
+    # Concurrent read/write safety
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(lambda _: extract_capability_profile(rec_v2), range(32)))
+    assert len(results) == 32
+    assert all(any("audit.sh" in r for r in r_p.resources) for r_p in results)

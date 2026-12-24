@@ -712,6 +712,11 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
                 doc_role, invocation_id=inv_by_role[doc_role], record_delivery=True,
                 run_id=run_id, caller_role="specialist", plan_revision=0,
             )
+            ci.record_step_execution(
+                run_id=run_id, step_id=next(st["step_id"] for st in plan["steps"] if st["role"] == doc_role), actual_role=doc_role,
+                invocation_id=inv_by_role[doc_role], attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
             ci.record_independent_review(
                 run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c16",
                 reviewed_files=["k8s.yaml", "RUNBOOK.md"], decision="APPROVE", workspace_root=ws,
@@ -780,10 +785,20 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             sync_ev = [e for e in v_before["evidence"] if "collective synchronization" in e["criterion"].lower()]
             self.assertTrue(any("actual-doc-role" in e["details"] for e in sync_ev), sync_ev)
 
-            # After replacement specialist consumes it -> full FULFILLED verdict
+            # Post-completion acknowledgment WITHOUT a reactivation record must be rejected
             mgr.get_relevant_context(
                 "actual-doc-role", invocation_id="inv-c17-doc", record_delivery=True,
                 run_id=run_id, caller_role="specialist", plan_revision=0,
+            )
+            v_post_no_react = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertFalse(v_post_no_react["sync_verified"], v_post_no_react)
+
+            # After recording genuine specialist reactivation -> full FULFILLED verdict
+            ci.record_step_execution(
+                run_id=run_id, step_id=doc_st["step_id"], actual_role="actual-doc-role",
+                substitution_reason="Authorized specialist replacement for documentation authoring",
+                invocation_id="inv-c17-doc", attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
             )
             ci.record_independent_review(
                 run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c17",

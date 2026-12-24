@@ -734,6 +734,17 @@ class CallMeInterface:
                     consumed_inv = str(d.get("consumed_by_invocation_id") or "").strip()
                     if not consumed_inv or consumed_inv != d_inv:
                         continue
+                    # Enforce active/reactivated execution chronology: reject post-completion
+                    # acknowledgments that occur strictly after the role's latest recorded step.
+                    ack_ts = d.get("consumed_at") or d.get("timestamp")
+                    role_dt = role_latest_exec_dt.get(d_role)
+                    if ack_ts and role_dt is not None:
+                        try:
+                            ack_dt = _dt.datetime.fromisoformat(str(ack_ts).replace("Z", "+00:00"))
+                            if ack_dt > role_dt:
+                                continue
+                        except Exception:
+                            pass
                     delivered_pairs.add((d_cid, d_role))
 
                 for c in valid_collective_contribs:
