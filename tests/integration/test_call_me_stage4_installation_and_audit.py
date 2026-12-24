@@ -36,7 +36,7 @@ class TestCallMeStage4InstallationAndAudit(unittest.TestCase):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_installer_scripts_structure_and_permissions(self):
-        repo_dir = os.path.dirname(os.path.abspath(__file__))
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
         install_sh = os.path.join(repo_dir, "install.sh")
         install_ps1 = os.path.join(repo_dir, "install.ps1")
         uninstall_sh = os.path.join(repo_dir, "uninstall.sh")

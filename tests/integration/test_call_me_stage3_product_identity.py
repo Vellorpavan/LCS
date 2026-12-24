@@ -45,7 +45,7 @@ class TestCallMeStage3ProductIdentity(unittest.TestCase):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_pyproject_scripts_declaration(self):
-        root_dir = os.path.dirname(os.path.abspath(__file__))
+        root_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
         pyproject_path = os.path.join(root_dir, "pyproject.toml")
         with open(pyproject_path, "r", encoding="utf-8") as f:
             content = f.read()
