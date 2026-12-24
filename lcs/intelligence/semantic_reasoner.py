@@ -539,6 +539,19 @@ class SemanticReasoner:
             agent_prof = extract_capability_profile(m)
             if (agent_prof.read_only or agent_prof.restricted_write) and needs_write:
                 continue
+            # Functional domain compatibility: a software-focused agent must not absorb
+            # non-software creative/legal/economic/research skills solely via generic words
+            # like 'design', 'system', or 'decision'.
+            m_desc_l = (getattr(m, "description", "") or "").lower()
+            _sw_agent_scoped = any(
+                p in m_desc_l for p in ("software architecture", "software engineer", "software developer", "codebase", "pull request", "refactoring")
+            )
+            _skill_or_req_sw = (
+                skill_prof.supports_implementation
+                or bool(re.search(r"\b(?:python|typescript|javascript|rust|go|golang|java|api|cli|sql|database|backend|frontend|software|code|microservice|architecture|devops|kubernetes|docker|react|vue|fastapi|django)\b", f"{req_lower} {getattr(skill_record, 'description', '') or ''}".lower()))
+            )
+            if _sw_agent_scoped and not _skill_or_req_sw:
+                continue
             if agent_prof.responsibility == "error_resolution" and not (
                 req_tokens & {"fix", "debug", "error", "errors", "fail", "failing", "failed", "broken", "crash", "resolve", "troubleshoot"}
             ):
@@ -1014,7 +1027,13 @@ class SemanticReasoner:
 
         # General distinctive-subject grounding guard:
         # When a requirement specifies >= 4 distinctive subject/stack tokens (excluding generic verbs),
-        # reject candidates that match zero of those distinctive subject tokens (prevents verb-only false fulfillment).
+        # reject candidates that match zero distinctive subject tokens OR only a single generic broad
+        # noun (e.g. 'data', 'design', 'system', 'code') in their declared description.
+        _generic_broad_nouns = {
+            "data", "code", "design", "system", "systems", "model", "models",
+            "process", "state", "output", "input", "result", "results",
+            "scale", "format", "structure", "value", "values", "content",
+        }
         if len(req_subject) >= 4:
             distinctive_hits = [
                 rt for rt in req_subject
@@ -1022,7 +1041,8 @@ class SemanticReasoner:
                 or bool(stem_token(rt) & purpose_toks)
                 or any(rt in a or a in rt for a in anchors)
             ]
-            if not distinctive_hits:
+            non_generic_desc_hits = [rt for rt in desc_purpose_hits if rt not in _generic_broad_nouns]
+            if not distinctive_hits or (desc_substantial and len(set(desc_purpose_hits)) < 2 and not non_generic_desc_hits):
                 return EligibilityVerdict(
                     eligible=False,
                     matched_requirement=requirement_text,
