@@ -448,8 +448,13 @@ class LCSCoreBridge:
         if not has_cross_cap_deps:
             executable_order.sort(key=lambda u: _semantic_phase_rank(u, next((c for c in hydrated_caps if c.capability_urn == u), None)))
 
-        # Quota constraint: ensure total steps does not exceed governance quota ceiling (10)
-        exec_order = executable_order[:8]
+        # Preserve all qualified capabilities required by the objective; apply an explicit
+        # cap only when the caller/governance policy specifies max_steps.
+        _explicit_max = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+        if isinstance(_explicit_max, int) and _explicit_max > 0:
+            exec_order = executable_order[:_explicit_max]
+        else:
+            exec_order = list(executable_order)
 
         # 4. Synthesize Multi-Step Execution Plan with Dynamic I/O Bindings
         steps: List[PlanStep] = []
@@ -872,9 +877,13 @@ class LCSCoreBridge:
         if not executable_order and candidate_urns:
             executable_order = [u for u in candidate_urns if not any(u.endswith(ext) for ext in (".md", ".txt", ".yaml", ".yml", ".json", ".csv"))] or candidate_urns
 
-        # Sort executable order by architectural execution phase
+        # Sort executable order by architectural execution phase.
+        # Do not silently truncate required capabilities at an arbitrary fixed count;
+        # apply a cap only when explicitly supplied by caller/governance max_steps.
         executable_order.sort(key=lambda u: _semantic_phase_rank(u, next((c for c in hydrated_caps if c.capability_urn == u), None)))
-        executable_order = executable_order[:8]
+        _explicit_max_steps = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+        if isinstance(_explicit_max_steps, int) and _explicit_max_steps > 0:
+            executable_order = executable_order[:_explicit_max_steps]
 
         # Categorize steps into architectural phases for multi-wave DAG construction
         # Phase 0: Components / Models / Services / Scaffolding (independent fan-out, Wave 1)
@@ -931,24 +940,30 @@ class LCSCoreBridge:
 
             if caller_deliverables and idx <= len(caller_deliverables):
                 step_deliverables = [caller_deliverables[idx - 1]]
-            elif sel and sel.expected_deliverables:
+            elif sel and sel.expected_deliverables is not None:
                 step_deliverables = list(sel.expected_deliverables)
                 step_verification_cmds = list(sel.verification_commands)
             else:
                 clean_ident = cap_name.lower().replace("-", "_")
-                if "telemetry" in clean_ident:
+                _obj_l = (request.original_instruction or "").lower()
+                _is_py = any(w in _obj_l for w in ("python", ".py", "pytest", "unittest", "pip", "pyproject")) or any(
+                    w in cap_name.lower() for w in ("python", "pytest", "django", "fastapi")
+                )
+                if "telemetry" in clean_ident and _is_py:
                     step_deliverables = ["telemetry.py"]
-                elif "health" in clean_ident:
+                elif "health" in clean_ident and _is_py:
                     step_deliverables = ["health.py"]
-                elif "scaffold" in clean_ident or "structure" in clean_ident:
+                elif ("scaffold" in clean_ident or "structure" in clean_ident) and _is_py:
                     step_deliverables = ["app.py"]
-                elif "assembly" in clean_ident or "runner" in clean_ident or "main" in clean_ident:
+                elif ("assembly" in clean_ident or "runner" in clean_ident or "main" in clean_ident) and _is_py:
                     step_deliverables = ["main.py"]
-                elif "test" in clean_ident or "verify" in clean_ident or "qa" in clean_ident:
+                elif ("test" in clean_ident or "verify" in clean_ident or "qa" in clean_ident) and _is_py:
                     step_deliverables = ["test_service.py"]
                     step_verification_cmds = ["python3 test_service.py"]
-                else:
+                elif _is_py:
                     step_deliverables = [f"{clean_ident}.py"]
+                else:
+                    step_deliverables = []
 
             for d in step_deliverables:
                 all_deliverables_set.add(d)
@@ -1169,8 +1184,10 @@ class LCSCoreBridge:
             default_files = sorted(list(all_deliverables_set))
         elif objective_classification["mode"] in ("informational", "analysis") and not objective_classification["requires_code_deliverables"]:
             default_files = ["report.md"]
-        else:
+        elif objective_classification["requires_code_deliverables"] and any(w in (request.original_instruction or "").lower() for w in ("python", ".py", "pytest", "unittest")):
             default_files = ["main.py", "test_service.py"]
+        else:
+            default_files = []
         default_cmds = sorted(list(all_verification_cmds_set))
         obj_lower = request.original_instruction.lower()
         requires_functional_tests = any(

@@ -523,6 +523,7 @@ class SemanticReasoner:
             "review", "reviewer", "evaluation", "evaluate", "evidence", "pipeline",
             "audit", "check", "quality", "coverage", "analysis", "analyze", "best", "practices",
             "web", "website", "native", "platform", "platforms",
+            "generator", "generate", "operator", "chief", "staff", "loop", "coach",
         }
 
         best_agent = None
@@ -564,16 +565,26 @@ class SemanticReasoner:
                 if "rust" in name_contradictory and not any(a in f"{req_lower} {skill_ctx_lower}" for a in ("cargo", "rustc", "crate", "clippy", "cargo.toml")):
                     continue
 
+            skill_ctx_tokens = set(re.split(r"[^a-z0-9_+#]+", skill_ctx_lower))
             m_name_anchors = [
                 t for t in m_name_tokens
                 if len(t) >= 2 and t not in _role_suffixes and t not in _generic_overlap_stop
             ]
             if m_name_anchors:
+                # Use exact token matching (never raw substring!) so short anchors like
+                # 'go' or 'gan' never falsely match 'good'/'logo'/'organic'/'elegant'.
                 _anchor_supported = any(
-                    a in q_exp or a in skill_ctx_lower or any(s in q_exp for s in TECHNICAL_SYNONYMS.get(a, []))
+                    a in q_exp or a in skill_ctx_tokens or any(s in q_exp for s in TECHNICAL_SYNONYMS.get(a, []))
                     for a in m_name_anchors
                 )
                 if not _anchor_supported:
+                    continue
+                # If an agent's name contains a specific domain/tech anchor not in the
+                # objective or skill tokens, reject it even if a generic synonym overlaps.
+                _primary_anchor = m_name_anchors[0]
+                if _primary_anchor not in q_exp and _primary_anchor not in skill_ctx_tokens and not any(
+                    s in q_exp for s in TECHNICAL_SYNONYMS.get(_primary_anchor, [])
+                ):
                     continue
 
             sc = HybridSemanticRetriever.score_record(m, query.lower(), q_kws, q_exp, set())
@@ -1088,32 +1099,38 @@ class SemanticReasoner:
             "html" in " ".join(r.text.lower() for r in covered_reqs)
         )
 
-        if "telemetry" in clean_ident:
+        req_text_l = " ".join(r.text.lower() for r in covered_reqs)
+        is_python_task = any(w in req_text_l for w in ("python", ".py", "pytest", "unittest", "pip", "pyproject")) or any(
+            w in cap_name.lower() for w in ("python", "pytest", "django", "fastapi")
+        )
+        if "telemetry" in clean_ident and is_python_task:
             deliverables.append("telemetry.py")
-        elif "health" in clean_ident:
+        elif "health" in clean_ident and is_python_task:
             deliverables.append("health.py")
-        elif "scaffold" in clean_ident or "structure" in clean_ident:
+        elif ("scaffold" in clean_ident or "structure" in clean_ident) and is_python_task:
             deliverables.append("app.py")
-        elif "assembly" in clean_ident or "runner" in clean_ident or "main" in clean_ident:
+        elif ("assembly" in clean_ident or "runner" in clean_ident or "main" in clean_ident) and is_python_task:
             deliverables.append("main.py")
-        elif any(w in clean_ident for w in ("test", "pytest", "tdd", "qa", "verify")):
+        elif any(w in clean_ident for w in ("test", "pytest", "tdd", "qa", "verify")) and is_python_task:
             deliverables.append("test_service.py")
             if "pytest" in combined_text:
                 commands.append("python3 -m pytest")
             else:
                 commands.append("python3 test_service.py")
-        elif "readme" in combined_text and "python" not in " ".join(r.text.lower() for r in covered_reqs):
+        elif "readme" in combined_text and "python" not in req_text_l:
             deliverables.append("README.md")
         elif any(w in combined_text for w in ("research", "compare", "literature", "synthes", "citation", "report", "summarize")) and not any(
             w in combined_text for w in ("python", "cli", "api", "script", "app", "service", "code")
         ):
             deliverables.append("report.md")
         else:
-            file_matches = re.findall(r"\b([A-Za-z0-9_.-]+\.(?:md|txt|json|yaml|yml|html|css|ts|tsx|js|go|rs))\b", combined_text)
+            file_matches = re.findall(r"\b([A-Za-z0-9_.-]+\.(?:md|txt|json|yaml|yml|html|css|ts|tsx|js|go|rs|py|blend|svg|pdf|docx|csv|sql))\b", combined_text)
             if file_matches:
                 deliverables.append(file_matches[0])
-            else:
+            elif is_python_task:
                 deliverables.append(f"{clean_ident}.py")
+            # For non-file / non-software objectives (information, design, strategy, legal, creative),
+            # leave deliverables empty instead of fabricating a .py file or another universal extension.
 
         if is_frontend_html and ("dashboard" in clean_ident or "frontend" in clean_ident):
             if "dashboard.html" not in deliverables:
