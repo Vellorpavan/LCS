@@ -324,7 +324,7 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
         from lcs.cli import _dispatch_cli
 
         ws = self._make_ws()
-        _write_skill(ws, "research-synthesis", "Research and compare technical architectures with sources.")
+        _write_skill(ws, "research-synthesis", "Research and compare database storage architectures (including SQLite WAL and rollback journaling) with sources.")
         _write_skill(ws, "fact-auditor", "Audit factual claims and evidence coverage.")
         with self._build_ctx(ws) as ctx:
             by_name = {r.name: r for r in ctx.inventory.list_all()}
