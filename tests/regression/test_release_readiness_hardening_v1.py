@@ -53,7 +53,7 @@ from lcs.governance import (
     GovernanceStatus,
 )
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
 @pytest.fixture
@@ -272,7 +272,7 @@ class TestProcessFailureAndCompensation:
         assert os.path.exists(state_file)
 
         # Register distinct test servers for distinct attestation IDs
-        server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+        server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
         test_policy = InterfaceTrustPolicy(
             policy_name="test-policy",
             min_interface_version=1,
@@ -404,7 +404,7 @@ class TestProcessFailureAndCompensation:
         scratch_dir = os.path.join(ws, "scratch_comp_fail")
         os.makedirs(scratch_dir, exist_ok=True)
 
-        server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+        server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
         test_policy = InterfaceTrustPolicy(
             policy_name="test-policy",
             min_interface_version=1,

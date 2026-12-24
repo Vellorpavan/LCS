@@ -31,7 +31,7 @@ from migration_manager import (
     HISTORICAL_MIGRATION_BASELINES
 )
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 HISTORICAL_V3_HASH = "3fb567d2b67e63ef66b3aa36547a4ad1eca0d5d7822a5ee9608e302c49659a9c"
 PORTABLE_V3_HASH = "49ee7ff523e6740f01d52ba279da77055047f1ea0325a7042614befb7401e421"
 

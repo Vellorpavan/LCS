@@ -45,7 +45,7 @@ from lcs.governance import (
     TokenAlreadyConsumedError,
 )
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
 @pytest.fixture
@@ -334,7 +334,7 @@ class TestRealExecutionAcceptanceGenericPOSIX:
         assert posix_adapter.environment_kind == EnvironmentKind.GENERIC_POSIX
 
         # Register live test MCP server with 2 distinct tools under qualified scopes
-        server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+        server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
         test_policy = InterfaceTrustPolicy(
             policy_name="posix-test-policy",
             min_interface_version=1,
@@ -438,7 +438,7 @@ class TestSecurityAndIntegrityControls:
         """Verifies that execution fails closed when a mandatory input parameter is missing."""
         ctx: LCSContext = clean_test_env["ctx"]
 
-        server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+        server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
         test_policy = InterfaceTrustPolicy(
             policy_name="test-policy",
             min_interface_version=1,
@@ -489,7 +489,7 @@ class TestSecurityAndIntegrityControls:
         """Verifies atomic consumption and replay rejection for EAT governance tokens."""
         ctx: LCSContext = clean_test_env["ctx"]
 
-        server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+        server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
         test_policy = InterfaceTrustPolicy(
             policy_name="test-policy",
             min_interface_version=1,

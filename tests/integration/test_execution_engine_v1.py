@@ -28,7 +28,7 @@ import pytest
 from unittest.mock import patch
 from pathlib import Path
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
@@ -87,7 +87,7 @@ def exec_test_env(tmp_path):
         ctx = LCSContext(config=cfg, auto_migrate=True)
 
         # Register live JSON-RPC executable MCP test server
-        server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+        server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
         policy = InterfaceTrustPolicy(
             policy_name="test-policy",
             min_interface_version=1,

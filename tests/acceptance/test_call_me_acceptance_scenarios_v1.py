@@ -49,7 +49,7 @@ import pytest
 from pathlib import Path
 from typing import Dict, Any, List
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
@@ -194,7 +194,7 @@ def test_scenario_1_complex_multi_capability_orchestration(call_me_env):
         f.write("#!/usr/bin/env python3\nimport sys\nwith open('staging_receipt.txt', 'w') as f:\n    f.write('Deploying version ' + (sys.argv[1] if len(sys.argv) > 1 else '') + '\\n')\n")
 
     # 3. Register live executable MCP test server for security scan tool
-    server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+    server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
     test_policy = InterfaceTrustPolicy(
         policy_name="test-permissive-policy",
         min_interface_version=1,
@@ -496,7 +496,7 @@ def test_scenario_4_mid_plan_failure_and_reverse_compensation(call_me_env):
     os.makedirs(scratch_dir, exist_ok=True)
     assert os.path.exists(scratch_dir)
 
-    server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+    server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
     test_policy = InterfaceTrustPolicy(
         policy_name="test-policy",
         min_interface_version=1,
@@ -619,7 +619,7 @@ def test_scenario_4_compensation_failure_honest_reporting(call_me_env):
     scratch_dir = os.path.join(ws, "scratch_failing_compensation")
     os.makedirs(scratch_dir, exist_ok=True)
 
-    server_path = os.path.join(CURRENT_DIR, "..", "..", "evaluation_fixtures", "executable_test_server.py")
+    server_path = os.path.join(CURRENT_DIR, "evaluation_fixtures", "executable_test_server.py")
     test_policy = InterfaceTrustPolicy(
         policy_name="test-policy",
         min_interface_version=1,

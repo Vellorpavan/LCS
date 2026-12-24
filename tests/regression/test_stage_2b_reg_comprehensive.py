@@ -25,9 +25,9 @@ import hashlib
 import unicodedata
 from typing import List, Dict, Any, Tuple, Optional
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 SCHEMA_PATH = os.path.join(SCRIPT_DIR, "lcs_schema_v2b.sql")
-VECTORS_PATH = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "stage_2a28_test_vectors.json"))
+VECTORS_PATH = os.path.abspath(os.path.join(SCRIPT_DIR, "stage_2a28_test_vectors.json"))
 
 
 def calculate_sha256(data: bytes) -> str:

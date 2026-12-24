@@ -24,7 +24,7 @@ import tempfile
 import shutil
 import pytest
 
-_DIR = os.path.dirname(os.path.abspath(__file__))
+_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 from capability_profile_v2b import (
     EvidenceSource,

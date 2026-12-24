@@ -140,7 +140,7 @@ class TestPostRC2Completion(unittest.TestCase):
         self.assertIn("Missing verification dependency", str(res.metadata.get("command_results", [])))
 
     def test_05_windows_uninstaller_exists_and_preserves_data_by_default(self):
-        ps1_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uninstall.ps1")
+        ps1_path = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "uninstall.ps1"))
         self.assertTrue(os.path.isfile(ps1_path))
         with open(ps1_path, "r", encoding="utf-8") as f:
             content = f.read()

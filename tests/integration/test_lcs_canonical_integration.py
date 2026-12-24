@@ -25,7 +25,7 @@ import tempfile
 import io
 import contextlib
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
@@ -111,7 +111,7 @@ def test_04_cli_status_command():
 def test_05_cli_discover_command():
     print("--- Test 05: CLI 'discover' Command Execution against MCP Fixture ---")
     with tempfile.TemporaryDirectory() as tmp_dir:
-        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
+        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py"))
         code, out, err = run_cli_capture([
             "discover",
             "--server-command", f"{sys.executable} {fixture_path}",
@@ -129,7 +129,7 @@ def test_05_cli_discover_command():
 def test_06_cli_search_command():
     print("--- Test 06: CLI 'search' Command with Grounded FTS5 Results & Filtering ---")
     with tempfile.TemporaryDirectory() as tmp_dir:
-        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
+        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py"))
         run_cli_capture(["discover", "--server-command", f"{sys.executable} {fixture_path}"], tmp_dir)
 
         # Search for PDF
@@ -152,7 +152,7 @@ def test_06_cli_search_command():
 def test_07_cli_inspect_command():
     print("--- Test 07: CLI 'inspect' Command with CAS Definition Retrieval ---")
     with tempfile.TemporaryDirectory() as tmp_dir:
-        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
+        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py"))
         run_cli_capture(["discover", "--server-command", f"{sys.executable} {fixture_path}"], tmp_dir)
 
         urn = "urn:lcs:tool:mcp.local-document-tools:read-pdf-document"
@@ -170,7 +170,7 @@ def test_07_cli_inspect_command():
 def test_08_cli_explain_command():
     print("--- Test 08: CLI 'explain' Command with Grounded Trust Policy Audit ---")
     with tempfile.TemporaryDirectory() as tmp_dir:
-        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "mcp_test_server_fixture.py"))
+        fixture_path = os.path.abspath(os.path.join(CURRENT_DIR, "mcp_test_server_fixture.py"))
         run_cli_capture(["discover", "--server-command", f"{sys.executable} {fixture_path}"], tmp_dir)
 
         urn = "urn:lcs:tool:mcp.local-document-tools:read-pdf-document"
