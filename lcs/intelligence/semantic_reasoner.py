@@ -1571,18 +1571,17 @@ class SemanticReasoner:
                     req_covered = True
                     continue
 
-                # Marginal contribution filter: once req is covered, allow complementary skills that cover
-                # uncovered requirement/intent tokens while pruning interchangeable same-domain/same-topic duplicates.
+                # Marginal contribution filter: once req is covered, allow genuinely complementary
+                # skills (including within the same domain!) that cover uncovered requirement tokens,
+                # while pruning true duplicate-anchor/redundant capabilities with no new contribution.
                 if req_covered:
                     uncovered_toks = [rt for rt in req_subj_tokens if rt not in covered_req_tokens]
                     newly_covered = [rt for rt in uncovered_toks if rt in m_vocab or bool(stem_token(rt) & m_vocab)]
-                    _intent_toks = {"audit", "security", "sanitization", "test", "tests", "testing", "document", "documentation", "readme", "verify", "research", "compare", "analyze", "migration", "migrations", "shopping", "ecommerce", "storefront", "website", "frontend", "backend", "api", "database"}
-                    covers_new_intent = bool(set(newly_covered) & _intent_toks) and (m_dom not in covered_domains_for_req)
-                    if m_dom in covered_domains_for_req:
+                    if not newly_covered:
                         continue
-                    if (m_anchors & covered_anchors_for_req) and not covers_new_intent:
+                    if (m_anchors & covered_anchors_for_req) and len(newly_covered) < 2:
                         continue
-                    if not covers_new_intent and (len(newly_covered) < 2 or best_score < top_req_score * 0.55):
+                    if len(newly_covered) < 2 and best_score < top_req_score * 0.55:
                         continue
 
                 covered_domains_for_req.add(m_dom)
@@ -1613,8 +1612,6 @@ class SemanticReasoner:
                         verification_commands=cmds,
                         relevance_score=best_score,
                     )
-                if len([s for s in selected_by_urn.values() if req.id in s.covers_requirements]) >= 3:
-                    break
 
             if not req_covered:
                 gaps.append(
@@ -1678,9 +1675,10 @@ class SemanticReasoner:
                             )
                         )
 
-        # Confidence-aware fallback: preserve top-3 strong whole-objective retrieval hits only when gaps remain or nothing selected
+        # Whole-objective confidence fallback ONLY when nothing matched per-requirement;
+        # never pull in unrelated whole-objective hits to mask a specific uncovered gap.
         obj_wants_testing = any(w in objective.lower() for w in ("test", "pytest", "unittest", "tdd", "qa", "verify", "verification", "spec", "suite"))
-        for om in ([m for m in obj_matches if getattr(m, "resource_type", None) != ResourceType.AGENT][:3] if (gaps or not selected_by_urn) else []):
+        for om in ([m for m in obj_matches if getattr(m, "resource_type", None) != ResourceType.AGENT][:3] if not selected_by_urn else []):
             if om.urn.endswith((":call-me", ":call_me")):
                 continue
             if is_compatible_fn and not is_compatible_fn(om.urn, active_host):
@@ -1812,26 +1810,27 @@ class SemanticReasoner:
                 covered_by_fallback = {r.id for r in cov_reqs}
                 gaps = [g for g in gaps if g.requirement_id not in covered_by_fallback]
 
-        # Close remaining action-verb or explicit-description gaps if an already-selected capability covers them
+        # Never close an expertise gap solely via a shared generic action verb (e.g. 'analyze',
+        # 'evaluate', 'compare', 'research'). Require substantial domain-subject overlap.
         if gaps and selected_by_urn:
-            action_verbs = ("research", "compare", "analyze", "analyse", "evaluate", "summarize", "investigate", "explain", "document", "review", "audit")
             remaining_gaps = []
             for g in gaps:
-                if str(g.reason or "").startswith("Partial coverage only:"):
+                if str(g.reason or "").startswith("Partial coverage only"):
                     remaining_gaps.append(g)
                     continue
                 g_words = {w for w in re.split(r"[^a-z0-9]+", g.requirement_text.lower()) if len(w) >= 3 and w not in STOPWORDS}
-                g_verbs = g_words & set(action_verbs)
                 g_subj = g_words - cls._ELIGIBILITY_GENERIC_WORDS
                 matched_sel = None
-                for sel in selected_by_urn.values():
-                    rec = next((r for r in all_records if r.urn == sel.urn), None)
-                    cap_words = set(re.split(r"[^a-z0-9]+", f"{sel.name} {getattr(rec, 'description', '') or ''}".lower()))
-                    for cw in list(cap_words):
-                        cap_words |= stem_token(cw)
-                    if (g_verbs and (g_verbs & cap_words)) or (g_subj and len(g_subj & cap_words) >= min(2, len(g_subj))):
-                        matched_sel = sel
-                        break
+                if g_subj:
+                    min_subj_hits = max(2, (len(g_subj) + 1) // 2)
+                    for sel in selected_by_urn.values():
+                        rec = next((r for r in all_records if r.urn == sel.urn), None)
+                        cap_words = set(re.split(r"[^a-z0-9]+", f"{sel.name} {getattr(rec, 'description', '') or ''}".lower()))
+                        for cw in list(cap_words):
+                            cap_words |= stem_token(cw)
+                        if len(g_subj & cap_words) >= min_subj_hits:
+                            matched_sel = sel
+                            break
                 if matched_sel is not None:
                     if g.requirement_id not in matched_sel.covers_requirements:
                         matched_sel.covers_requirements.append(g.requirement_id)
@@ -1839,8 +1838,27 @@ class SemanticReasoner:
                     remaining_gaps.append(g)
             gaps = remaining_gaps
 
-        # Rank selections by whole-objective + requirement relevance score and enforce max_steps
-        ranked_selections = sorted(selected_by_urn.values(), key=lambda s: s.relevance_score, reverse=True)[:max_steps]
+        # Rank selections by relevance score and apply max_steps only as an explicit resource safeguard,
+        # recalculating gaps for any requirement left uncovered after truncation.
+        ranked_selections = sorted(selected_by_urn.values(), key=lambda s: s.relevance_score, reverse=True)
+        if max_steps is not None and max_steps > 0 and len(ranked_selections) > max_steps:
+            dropped_selections = ranked_selections[max_steps:]
+            ranked_selections = ranked_selections[:max_steps]
+            kept_reqs = {rid for s in ranked_selections for rid in s.covers_requirements}
+            existing_gap_ids = {g.requirement_id for g in gaps}
+            for ds in dropped_selections:
+                for rid in ds.covers_requirements:
+                    if rid not in kept_reqs and rid not in existing_gap_ids:
+                        r_obj = next((r for r in requirements if r.id == rid), None)
+                        if r_obj is not None:
+                            gaps.append(CapabilityGap(
+                                requirement_id=rid,
+                                requirement_text=r_obj.text,
+                                reason=f"Resource cap (max_steps={max_steps}) excluded capability '{ds.name}' covering this requirement.",
+                                discovery_query=r_obj.text,
+                                suggested_discovery_urn=discovery_urn,
+                            ))
+                            existing_gap_ids.add(rid)
         selected_by_urn = {s.urn: s for s in ranked_selections}
 
         # Re-derive deliverables/commands with full covered requirements
