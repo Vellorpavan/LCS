@@ -595,12 +595,24 @@ class CallMeInterface:
             import datetime as _dt
             import hashlib as _hashlib
 
+            def _parse_iso_utc(val: Any) -> Optional[_dt.datetime]:
+                raw = str(val or "").strip()
+                if not raw:
+                    return None
+                try:
+                    dt = _dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                except Exception:
+                    return None
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=_dt.timezone.utc)
+                return dt
+
             exec_hist_eval = (p_obj_eval or {}).get("step_execution_history") or {}
             exec_recs_eval = (p_obj_eval or {}).get("step_execution_records") or {}
             recorded_inv_to_role: Dict[str, str] = {}
             recorded_roles: set = set()
             step_effective_role: Dict[str, str] = {}
-            role_latest_exec_dt: Dict[str, _dt.datetime] = {}
+            inv_role_latest_dt: Dict[Tuple[str, str], _dt.datetime] = {}
             latest_non_review_dt = None
             planned_roles = {
                 st.get("role") for st in p_steps_eval
@@ -624,20 +636,16 @@ class CallMeInterface:
                             recorded_roles.add(arole)
                             if sid and (not rec.get("substituted") or str(rec.get("substitution_reason") or "").strip()):
                                 step_effective_role[sid] = arole
-                        if arole and rec.get("recorded_at"):
-                            try:
-                                rdt_role = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
-                                if arole not in role_latest_exec_dt or rdt_role > role_latest_exec_dt[arole]:
-                                    role_latest_exec_dt[arole] = rdt_role
-                            except Exception:
-                                pass
+                        if inv and arole and rec.get("recorded_at"):
+                            rdt_inv = _parse_iso_utc(rec.get("recorded_at"))
+                            if rdt_inv is not None:
+                                key_ir = (inv, arole)
+                                if key_ir not in inv_role_latest_dt or rdt_inv > inv_role_latest_dt[key_ir]:
+                                    inv_role_latest_dt[key_ir] = rdt_inv
                         if "review" not in str(sid or "").lower() and rec.get("recorded_at"):
-                            try:
-                                rdt = _dt.datetime.fromisoformat(str(rec["recorded_at"]).replace("Z", "+00:00"))
-                                if latest_non_review_dt is None or rdt > latest_non_review_dt:
-                                    latest_non_review_dt = rdt
-                            except Exception:
-                                pass
+                            rdt = _parse_iso_utc(rec.get("recorded_at"))
+                            if rdt is not None and (latest_non_review_dt is None or rdt > latest_non_review_dt):
+                                latest_non_review_dt = rdt
 
             known_roles = planned_roles | recorded_roles
             valid_kinds = {"knowledge", "decision", "evidence", "error", "missing_expertise"}
@@ -699,6 +707,8 @@ class CallMeInterface:
                     continue
                 if not targets_c and not affects_c and topic_c.lower() in _TOKEN_TOPICS:
                     continue
+                if c.get("timestamp") is not None and _parse_iso_utc(c.get("timestamp")) is None:
+                    continue
                 valid_collective_contribs.append(c)
 
             if not valid_collective_contribs:
@@ -706,6 +716,13 @@ class CallMeInterface:
                     "Multi-specialist plan requires at least one valid, non-empty collective_board contribution bound to a recorded specialist invocation_id at the current run and plan_revision."
                 )
             else:
+                contrib_pub_dt: Dict[str, _dt.datetime] = {}
+                for c in valid_collective_contribs:
+                    c_id = c.get("contribution_id")
+                    c_dt = _parse_iso_utc(c.get("timestamp"))
+                    if c_id and c_dt is not None:
+                        contrib_pub_dt[c_id] = c_dt
+
                 # Verify mandatory recipients received and consumed applicable context
                 delivered_pairs = set()
                 for d in collective_deliveries:
@@ -734,17 +751,19 @@ class CallMeInterface:
                     consumed_inv = str(d.get("consumed_by_invocation_id") or "").strip()
                     if not consumed_inv or consumed_inv != d_inv:
                         continue
-                    # Enforce active/reactivated execution chronology: reject post-completion
-                    # acknowledgments that occur strictly after the role's latest recorded step.
+                    # Enforce strict fail-closed execution chronology bound to the exact
+                    # (invocation_id, role) pair, active/reactivated execution window, and
+                    # contribution publication timestamp.
                     ack_ts = d.get("consumed_at") or d.get("timestamp")
-                    role_dt = role_latest_exec_dt.get(d_role)
-                    if ack_ts and role_dt is not None:
-                        try:
-                            ack_dt = _dt.datetime.fromisoformat(str(ack_ts).replace("Z", "+00:00"))
-                            if ack_dt > role_dt:
-                                continue
-                        except Exception:
-                            pass
+                    ack_dt = _parse_iso_utc(ack_ts)
+                    if ack_dt is None:
+                        continue
+                    inv_dt = inv_role_latest_dt.get((consumed_inv, d_role))
+                    if inv_dt is None or ack_dt > inv_dt:
+                        continue
+                    pub_dt = contrib_pub_dt.get(d_cid)
+                    if pub_dt is not None and ack_dt < pub_dt:
+                        continue
                     delivered_pairs.add((d_cid, d_role))
 
                 for c in valid_collective_contribs:

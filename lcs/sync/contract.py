@@ -558,13 +558,21 @@ class ProjectContractManager:
                 resolved_prov = "delivery_only"
             is_specialist_ack = bool(clean_inv) and resolved_prov == "specialist_invocation"
             existing = {
-                (d.get("contribution_id"), d.get("role"), d.get("invocation_id"), d.get("ack_provenance"))
+                (
+                    d.get("contribution_id"),
+                    d.get("role"),
+                    d.get("invocation_id"),
+                    d.get("ack_provenance"),
+                    d.get("run_id"),
+                    d.get("plan_revision"),
+                )
                 for d in deliveries if isinstance(d, dict)
             }
             added = False
             for entry in relevant:
                 cid = entry.get("contribution_id")
-                key = (cid, role, clean_inv, resolved_prov)
+                eff_rev = plan_revision if plan_revision is not None else entry.get("plan_revision")
+                key = (cid, role, clean_inv, resolved_prov, active_run_id, eff_rev)
                 if cid and key not in existing:
                     deliveries.append({
                         "contribution_id": cid,

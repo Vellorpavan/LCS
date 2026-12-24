@@ -333,10 +333,15 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             )
             self.assertFalse(v_stale["sync_verified"])
 
-            # Authentic specialist consumption at active plan_revision=1 -> passes
+            # Authentic specialist consumption at active plan_revision=1 with reactivation -> passes
             mgr.get_relevant_context(
                 s1["role"], invocation_id=inv1, record_delivery=True, run_id=run_id,
                 caller_role="specialist", plan_revision=1,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id=s1["step_id"], actual_role=s1["role"],
+                invocation_id=inv1, attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
             )
             ci.record_independent_review(
                 run_id=run_id, reviewer_role="independent-reviewer", invocation_id="conv-rev-009",
@@ -834,6 +839,131 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             sel_names = {s.get("capability_urn", "").split(":")[-1] for s in plan.get("steps") or []}
             self.assertNotIn("dashboard-builder", sel_names, plan)
             self.assertIn("web-ui-craft", sel_names, plan)
+
+    def test_19_delivery_chronology_fail_closed_negative_cases(self) -> None:
+        import datetime as _dt
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._mk_ws()
+        _write_skill(ws, "k8s-helper", "Designs Kubernetes cluster ingress and deployments.")
+        _write_skill(ws, "doc-helper", "Authors concise operator documentation and runbooks.")
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            by_name = {c.name: c for c in ctx.inventory.list_all()}
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Configure Kubernetes ingress and write operator runbook",
+                workspace_root=ws,
+                inputs={
+                    "host_decision": {
+                        "selected_capabilities": [
+                            {"urn": by_name["k8s-helper"].urn, "step_id": "step-1-k8s", "role": "k8s-eng", "expected_deliverables": ["k8s.yaml"]},
+                            {"urn": by_name["doc-helper"].urn, "step_id": "step-2-doc", "role": "doc-eng", "expected_deliverables": ["RUNBOOK.md"]},
+                        ]
+                    }
+                },
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            run_id = plan["request_id"]
+            for name, content in (("k8s.yaml", "kind: Ingress\n"), ("RUNBOOK.md", "# Runbook\n")):
+                with open(os.path.join(ws, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-1-k8s", actual_role="k8s-eng",
+                invocation_id="inv-c19-k8s", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-2-doc", actual_role="doc-eng",
+                invocation_id="inv-c19-doc-1", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-c19",
+                reviewed_files=["k8s.yaml", "RUNBOOK.md"], decision="APPROVE", workspace_root=ws,
+            )
+            mgr = ProjectContractManager(ws)
+            contrib = mgr.publish_contribution(
+                contributor_role="k8s-eng",
+                invocation_id="inv-c19-k8s",
+                kind="evidence",
+                topic="ingress_schema",
+                payload={"path": "k8s.yaml"},
+                affects_components=["RUNBOOK.md"],
+                target_roles=["doc-eng"],
+                run_id=run_id,
+                plan_revision=0,
+            )
+            cid = contrib["contribution_id"]
+            pub_dt = _dt.datetime.fromisoformat(contrib["timestamp"].replace("Z", "+00:00"))
+            early_iso = (pub_dt - _dt.timedelta(seconds=30)).isoformat()
+
+            def _set_deliveries(items):
+                mgr.contract["collective_board"]["deliveries"] = items
+                mgr._save()
+
+            def _mk_deliv(**overrides):
+                base = {
+                    "contribution_id": cid,
+                    "role": "doc-eng",
+                    "invocation_id": "inv-c19-doc-1",
+                    "consumed_by_invocation_id": "inv-c19-doc-1",
+                    "consumed_at": contrib["timestamp"],
+                    "timestamp": contrib["timestamp"],
+                    "delivery_state": "CONSUMED",
+                    "ack_provenance": "specialist_invocation",
+                    "caller_role": "specialist",
+                    "plan_revision": 0,
+                    "run_id": run_id,
+                    "acknowledged": True,
+                }
+                base.update(overrides)
+                return base
+
+            # 1. Missing acknowledgment timestamp -> fail closed
+            _set_deliveries([_mk_deliv(consumed_at=None, timestamp=None)])
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+
+            # 2. Malformed acknowledgment timestamp -> fail closed
+            _set_deliveries([_mk_deliv(consumed_at="not-a-timestamp", timestamp="not-a-timestamp")])
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+
+            # 3. Acknowledgment strictly before contribution publication -> fail closed
+            _set_deliveries([_mk_deliv(consumed_at=early_iso, timestamp=early_iso)])
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+
+            # 4. Wrong invocation / stale plan revision / cross-run -> fail closed
+            _set_deliveries([_mk_deliv(invocation_id="inv-wrong", consumed_by_invocation_id="inv-wrong")])
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+            _set_deliveries([_mk_deliv(plan_revision=99)])
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+            _set_deliveries([_mk_deliv(run_id="req-other-run")])
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+
+            # 5. Unrelated later execution by same role (different invocation_id) must NOT validate earlier post-completion ack
+            _set_deliveries([])
+            mgr.get_relevant_context(
+                "doc-eng", invocation_id="inv-c19-doc-1", record_delivery=True,
+                run_id=run_id, caller_role="specialist", plan_revision=0,
+            )
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-2-doc", actual_role="doc-eng",
+                invocation_id="inv-c19-doc-2-unrelated", attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            self.assertFalse(ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)["sync_verified"])
+
+            # 6. Genuine active/reactivated execution on the same invocation_id -> PASS
+            ci.record_step_execution(
+                run_id=run_id, step_id="step-2-doc", actual_role="doc-eng",
+                invocation_id="inv-c19-doc-1", attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
+            v_ok = ci.verify_deliverables(run_id=run_id, expected_files=["k8s.yaml", "RUNBOOK.md"], workspace_root=ws)
+            self.assertTrue(v_ok["sync_verified"], v_ok)
+            self.assertTrue(v_ok["orchestration_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
 
 
 if __name__ == "__main__":
