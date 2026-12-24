@@ -478,7 +478,7 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             self.assertFalse(undelivered["sync_verified"])
             self.assertFalse(undelivered["objective_fulfilled"])
 
-            # Deliver context to recipient -> now passes
+            # Deliver context to recipient with genuine specialist reactivation -> now passes
             ctx_items = mgr.get_relevant_context(
                 plan_ms["steps"][1]["role"],
                 invocation_id=f"conv-{plan_ms['steps'][1]['step_id']}",
@@ -486,6 +486,11 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 run_id=run_id,
             )
             self.assertEqual(len(ctx_items), 1)
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=plan_ms["steps"][1]["step_id"], actual_role=plan_ms["steps"][1]["role"],
+                invocation_id=f"conv-{plan_ms['steps'][1]['step_id']}", attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
             with_sync = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["cli.py", "README.md"], workspace_root=ws)
             self.assertTrue(with_sync["sync_verified"])
             self.assertTrue(with_sync["is_verified"])
@@ -733,9 +738,14 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             v_no_deliv = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
             self.assertFalse(v_no_deliv["sync_verified"])
 
-            # Deliver to doc-writer
+            # Deliver to doc-writer and record genuine specialist reactivation
             ctx_doc = mgr.get_relevant_context(r_doc, invocation_id=inv_doc, record_delivery=True, run_id=run_id)
             self.assertEqual(len(ctx_doc), 1)
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=s_doc["step_id"], actual_role=r_doc,
+                invocation_id=inv_doc, attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
 
             # 6. Partial final review (missing app.py) -> rejected
             mgr.publish_contribution(
@@ -766,8 +776,13 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             v_unadapted = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
             self.assertFalse(v_unadapted["sync_verified"])
 
-            # Adapt component, resolve error, and publish complete final review with digests -> passes!
+            # Adapt component, resolve error, record reactivation, and publish complete final review with digests -> passes!
             mgr.mark_component_adapted(s_cli["step_id"], r_cli, invocation_id=inv_cli, adaptation_evidence={"fixed": True}, require_evidence=True)
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=s_cli["step_id"], actual_role=r_cli,
+                invocation_id=inv_cli, attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
             for c in mgr.contract["collective_board"]["contributions"]:
                 if c.get("kind") == "error":
                     c["payload"]["resolved"] = True
@@ -914,6 +929,11 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 plan_revision=0,
             )
             mgr.get_relevant_context("docs-engineer", invocation_id="conv-1n-docs", record_delivery=True, run_id=run_id)
+            ctx.call_me.record_step_execution(
+                run_id=run_id, step_id="step-2-docs", actual_role="docs-engineer",
+                invocation_id="conv-1n-docs", attempt_phase="adaptation", outcome="ADAPTED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
+            )
             import sys
             ver = ctx.call_me.verify_deliverables(
                 run_id=run_id,
@@ -1367,6 +1387,19 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 for i, st in enumerate(steps_p2[1:], start=1):
                     if st["role"] != steps_p2[0]["role"]:
                         mgr.get_relevant_context(st["role"], invocation_id=f"conv-step-{i}", record_delivery=True, run_id=run_id)
+                        ctx2.call_me.record_step_execution(
+                            run_id=run_id,
+                            step_id=st["step_id"],
+                            actual_role=st["role"],
+                            invocation_id=f"conv-step-{i}",
+                            attempt_phase="adaptation",
+                            outcome="ADAPTED",
+                            instructions_supplied=True,
+                            instructions_applied=True,
+                            applied_workflow_steps=list(st.get("required_workflow_steps") or []) or None,
+                            resources_used=list(st.get("required_resources") or []) or None,
+                            workspace_root=ws2,
+                        )
 
                 good_rev = ctx2.call_me.record_independent_review(
                     run_id=run_id, reviewer_role="independent-reviewer", invocation_id="conv-rev-4",
@@ -1583,16 +1616,16 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             self.assertFalse(v_partial["orchestration_verified"])
             self.assertFalse(v_partial["objective_fulfilled"])
 
-            r2_fix = ctx.call_me.record_step_execution(
-                run_id=run_id, step_id=st1["step_id"], actual_role=st1["role"],
-                invocation_id="conv-safe-2-fix", attempt_phase="repair", outcome="SUCCEEDED",
-                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
-            )
             pcm.acknowledge_context(
                 role=st1["role"],
                 invocation_id="conv-safe-2-fix",
                 contribution_ids=[c_rec["contribution_id"]],
                 run_id=run_id,
+            )
+            r2_fix = ctx.call_me.record_step_execution(
+                run_id=run_id, step_id=st1["step_id"], actual_role=st1["role"],
+                invocation_id="conv-safe-2-fix", attempt_phase="repair", outcome="SUCCEEDED",
+                instructions_supplied=True, instructions_applied=True, workspace_root=ws,
             )
             self.assertGreaterEqual(r2_fix["attempt_index"], 2)
             self.assertEqual(r2_fix["history_length"], r2_fix["attempt_index"])

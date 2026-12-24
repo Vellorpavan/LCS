@@ -249,6 +249,17 @@ class TestCallMeRC2Corrections(unittest.TestCase):
                     record_delivery=True,
                     run_id=run_id,
                 )
+                self.ctx.call_me.record_step_execution(
+                    run_id=run_id,
+                    step_id=s["step_id"],
+                    actual_role=s["role"],
+                    invocation_id=f"subagent-{s['step_id']}",
+                    attempt_phase="adaptation",
+                    outcome="ADAPTED",
+                    instructions_supplied=True,
+                    instructions_applied=True,
+                    workspace_root=self.workspace,
+                )
         if (plan.get("independent_review") or {}).get("required"):
             self.ctx.call_me.record_independent_review(
                 run_id=run_id,
