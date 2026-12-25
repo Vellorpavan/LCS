@@ -1267,7 +1267,7 @@ class LCSCoreBridge:
         explicit_ind_rev = (initial_inputs or {}).get("require_independent_review")
         if explicit_ind_rev is None and isinstance(host_decision, dict):
             explicit_ind_rev = host_decision.get("require_independent_review")
-        auto_ind_rev = (
+        auto_ind_rev_multi = (
             (not host_decision)
             and (not verification_only)
             and objective_classification.get("mode") in ("implementation", "hybrid")
@@ -1275,11 +1275,31 @@ class LCSCoreBridge:
             and len(distinct_roles) >= 2
             and len(default_files) >= 2
         )
+        # Any non-verification-only substantive deliverable lacking automated test commands
+        # (e.g. economy models, legal agreements, research syntheses, analysis reports) MUST
+        # pass independent substantive review before being marked FULFILLED.
+        auto_ind_rev_substantive = (
+            (not host_decision)
+            and (not verification_only)
+            and (not require_tests_pass)
+            and len(steps) >= 1
+            and bool(default_files)
+            and objective_classification.get("mode") in ("analysis", "informational", "documentation", "hybrid")
+        )
+        auto_ind_rev = auto_ind_rev_multi or auto_ind_rev_substantive
         need_ind_rev = bool(explicit_ind_rev) if explicit_ind_rev is not None else auto_ind_rev
+        if explicit_ind_rev is True:
+            rev_reason = "explicitly_required"
+        elif auto_ind_rev_multi:
+            rev_reason = "substantive_multi_specialist_implementation"
+        elif auto_ind_rev_substantive:
+            rev_reason = "substantive_non_automated_deliverable_requires_independent_review"
+        else:
+            rev_reason = "single_step_or_non_substantive_objective"
         independent_review = (
             {
                 "required": True,
-                "reason": "explicitly_required" if explicit_ind_rev is True else "substantive_multi_specialist_implementation",
+                "reason": rev_reason,
                 "reviewer_role": "independent-reviewer",
                 "must_be_independent_of": distinct_roles,
                 "status": "PENDING",
@@ -1287,7 +1307,7 @@ class LCSCoreBridge:
             if need_ind_rev
             else {
                 "required": False,
-                "reason": "single_step_or_non_substantive_objective",
+                "reason": rev_reason,
                 "status": "NOT_REQUIRED",
             }
         )

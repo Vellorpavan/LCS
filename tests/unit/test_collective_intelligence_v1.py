@@ -310,6 +310,15 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             for df in acq_step.get("expected_deliverables") or ["parquet_exporter.py"]:
                 with open(os.path.join(ws, df), "w", encoding="utf-8") as f:
                     f.write("# Acquired parquet exporter deliverable\n")
+            if (plan.get("independent_review") or {}).get("required"):
+                ctx.call_me.record_independent_review(
+                    run_id=plan["request_id"],
+                    reviewer_role="independent-reviewer",
+                    invocation_id="conv-acq-rev-005",
+                    reviewed_files=acq_step.get("expected_deliverables") or ["parquet_exporter.py"],
+                    decision="APPROVE",
+                    workspace_root=ws,
+                )
             ver_acq = ctx.call_me.verify_deliverables(
                 run_id=plan["request_id"],
                 expected_files=acq_step.get("expected_deliverables") or ["parquet_exporter.py"],
@@ -394,6 +403,15 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
         ])
         self.assertEqual(rc_bad, 1)
 
+        with self._build_ctx(ws) as ctx:
+            ctx.call_me.record_independent_review(
+                run_id=run_id,
+                reviewer_role="independent-reviewer",
+                invocation_id="conv-info-rev-006",
+                reviewed_files=["report.md"],
+                decision="APPROVE",
+                workspace_root=ws,
+            )
         rc_good = _dispatch_cli("lcs", [
             "call-me-verify", run_id, "--workspace", ws,
             "--files", "report.md", "--informational-report", good_info, "--format-json",
@@ -586,6 +604,15 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
                 for df in st.get("expected_deliverables") or ["toml_config_loader.py"]:
                     with open(os.path.join(ws, df), "w", encoding="utf-8") as f:
                         f.write("# TOML config loader\n")
+                if (plan.get("independent_review") or {}).get("required"):
+                    ctx.call_me.record_independent_review(
+                        run_id=plan["request_id"],
+                        reviewer_role="independent-reviewer",
+                        invocation_id="conv-acq-rev-008",
+                        reviewed_files=st.get("expected_deliverables") or ["toml_config_loader.py"],
+                        decision="APPROVE",
+                        workspace_root=ws,
+                    )
                 ver = ctx.call_me.verify_deliverables(
                     run_id=plan["request_id"],
                     expected_files=st.get("expected_deliverables") or ["toml_config_loader.py"],

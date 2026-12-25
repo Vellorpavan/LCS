@@ -1091,6 +1091,58 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             self.assertTrue(v_ok["sync_verified"], v_ok)
             self.assertTrue(v_ok["objective_fulfilled"], v_ok)
 
+    def test_21_substantive_non_software_requires_independent_review(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "virtual-economy-designer",
+            "Designs and balances virtual game economies, currency faucets, sinks, inflation controls, and progression pacing.",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Balance a free-to-play RPG virtual economy with currency sources, sinks, inflation controls, and progression pacing",
+                workspace_root=ws,
+                inputs={"acquisition_policy": "offline"},
+            )
+            self.assertEqual(plan["status"], "PLAN_READY")
+            self.assertTrue(plan["independent_review"]["required"], plan["independent_review"])
+            run_id = plan["request_id"]
+            st = plan["steps"][0]
+            expected = plan["verification_criteria"]["expected_files"]
+            self.assertTrue(expected)
+            for ef in expected:
+                with open(os.path.join(ws, ef), "w", encoding="utf-8") as fh:
+                    fh.write("# Economy Balance v1\n")
+            ci.record_step_execution(
+                run_id=run_id, step_id=st["step_id"], actual_role=st["role"],
+                invocation_id="inv-econ-21", instructions_supplied=True, instructions_applied=True,
+                workspace_root=ws,
+            )
+            # Without independent review, file existence alone MUST NOT reach FULFILLED
+            v_no_rev = ci.verify_deliverables(run_id=run_id, expected_files=expected, workspace_root=ws)
+            self.assertFalse(v_no_rev["is_verified"], v_no_rev)
+            self.assertFalse(v_no_rev["objective_fulfilled"], v_no_rev)
+
+            # With independent review approval on current digest -> FULFILLED
+            ci.record_independent_review(
+                run_id=run_id, reviewer_role="independent-reviewer", invocation_id="rev-econ-21",
+                reviewed_files=expected, decision="APPROVE", workspace_root=ws,
+            )
+            v_ok = ci.verify_deliverables(run_id=run_id, expected_files=expected, workspace_root=ws)
+            self.assertTrue(v_ok["is_verified"], v_ok)
+            self.assertTrue(v_ok["objective_fulfilled"], v_ok)
+
+            # Mutating deliverable invalidates prior approval -> UNFULFILLED again
+            for ef in expected:
+                with open(os.path.join(ws, ef), "w", encoding="utf-8") as fh:
+                    fh.write("# Economy Balance v2 mutated\n")
+            v_stale = ci.verify_deliverables(run_id=run_id, expected_files=expected, workspace_root=ws)
+            self.assertFalse(v_stale["is_verified"], v_stale)
+            self.assertFalse(v_stale["objective_fulfilled"], v_stale)
+
 
 if __name__ == "__main__":
     unittest.main()
