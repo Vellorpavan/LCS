@@ -632,7 +632,27 @@ def test_audit_fulfillment_and_stale_receipt_on_changed_artifact(tmp_path, monke
                     record_delivery=True,
                     run_id=run_id,
                 )
+                ctx.call_me.record_step_execution(
+                    run_id=run_id,
+                    step_id=s["step_id"],
+                    actual_role=s["role"],
+                    invocation_id=f"conv-{s['step_id']}",
+                    attempt_phase="adaptation",
+                    outcome="ADAPTED",
+                    instructions_supplied=True,
+                    instructions_applied=True,
+                    workspace_root=str(tmp_path),
+                )
         all_files = sorted(set(plan_files + ["python_cli.py", "test_app.py"]))
+        if (plan_res.get("independent_review") or {}).get("required"):
+            ctx.call_me.record_independent_review(
+                run_id=run_id,
+                reviewer_role="independent-reviewer",
+                invocation_id="conv-ind-rev-audit",
+                reviewed_files=all_files,
+                decision="APPROVE",
+                workspace_root=str(tmp_path),
+            )
         ok = ctx.call_me.verify_deliverables(
             run_id=run_id,
             expected_files=all_files,
