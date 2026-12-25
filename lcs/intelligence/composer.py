@@ -112,24 +112,39 @@ class SkillToAgentComposer:
             existing_agent_urn = step.get("agent_urn")
             existing_agent_source = step.get("agent_source")
 
-            if existing_agent_id:
+            if existing_agent_id and not (
+                str(existing_agent_id).startswith("dynamic-") and "-specialist-" in str(existing_agent_id)
+            ):
                 key = existing_agent_id
                 role = step.get("role") or existing_agent_id
                 is_dynamic = False
                 dyn_spec = None
             else:
-                # Consolidate complementary dynamic steps sharing the same primary domain (N:1 minimum team)
-                domain = (prof.domains[0] if prof and prof.domains else "execution")
-                existing_dyn_key = next(
-                    (
-                        k for k, a in assignments.items()
-                        if a.dynamically_configured and k.startswith(f"dynamic-{domain}-specialist-")
-                    ),
-                    None,
-                )
-                if existing_dyn_key:
-                    key = existing_dyn_key
-                    role = existing_dyn_key
+                # Honor a distinct responsibility-scoped dynamic role assigned upstream (autonomous 1:N / M:N)
+                explicit_dyn_role = str(step.get("role") or "").strip()
+                has_explicit_dyn_role = explicit_dyn_role.startswith("dynamic-") and "-specialist-" in explicit_dyn_role
+                if has_explicit_dyn_role:
+                    role = explicit_dyn_role
+                    key = role
+                    existing_dyn_key = key if key in assignments else None
+                else:
+                    # Consolidate complementary dynamic steps sharing the same primary domain (N:1 minimum team)
+                    domain = (prof.domains[0] if prof and prof.domains else "execution")
+                    existing_dyn_key = next(
+                        (
+                            k for k, a in assignments.items()
+                            if a.dynamically_configured and k.startswith(f"dynamic-{domain}-specialist-")
+                        ),
+                        None,
+                    )
+                    if existing_dyn_key:
+                        key = existing_dyn_key
+                        role = existing_dyn_key
+                    else:
+                        digest = hashlib.sha256(f"{objective}:{domain}".encode("utf-8")).hexdigest()[:6]
+                        role = f"dynamic-{domain}-specialist-{digest}"
+                        key = role
+                if existing_dyn_key and existing_dyn_key in assignments:
                     is_dynamic = True
                     dyn_spec = assignments[existing_dyn_key].dynamic_spec
                     if dyn_spec and urn not in dyn_spec.assigned_skills:
@@ -137,9 +152,6 @@ class SkillToAgentComposer:
                     step["role"] = role
                     step["dynamically_configured_agent"] = dyn_spec.to_dict() if dyn_spec else None
                 else:
-                    digest = hashlib.sha256(f"{objective}:{domain}".encode("utf-8")).hexdigest()[:6]
-                    role = f"dynamic-{domain}-specialist-{digest}"
-                    key = role
                     is_dynamic = True
                     constraints = list(prof.limitations) if prof and prof.limitations else [
                         "Stay strictly within authorized workspace boundaries.",

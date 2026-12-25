@@ -1143,6 +1143,29 @@ class TestDescriptionFirstDiscovery(unittest.TestCase):
             self.assertFalse(v_stale["is_verified"], v_stale)
             self.assertFalse(v_stale["objective_fulfilled"], v_stale)
 
+    def test_22_autonomous_1n_shared_capability_distinct_responsibilities(self) -> None:
+        ws = self._mk_ws()
+        _write_skill(
+            ws,
+            "openapi-spec-guide",
+            "Author, validate, and document OpenAPI REST API specifications and endpoint schemas.",
+        )
+        cfg = LCSConfig.resolve(root_override=os.path.join(ws, ".lcs"), workspace_root=ws)
+        with LCSContext(config=cfg, auto_migrate=True) as ctx:
+            ctx.inventory.refresh_discovery(adapters=ctx.adapter_registry.list_all())
+            ci = CallMeInterface(ctx, environment="antigravity")
+            plan = ci.plan_call_me(
+                "Create OpenAPI REST API specification schemas and write documentation for the OpenAPI endpoints",
+                workspace_root=ws,
+                inputs={"acquisition_policy": "offline"},
+            )
+            self.assertEqual(plan["status"], "PLAN_READY", plan)
+            comp = plan["composition"]
+            self.assertEqual(comp["skill_count"], 1, comp)
+            self.assertGreaterEqual(comp["team_size"], 2, comp)
+            self.assertIn("1:N", comp["topologies"], comp)
+            self.assertTrue(comp["requires_collective_sync"], comp)
+
 
 if __name__ == "__main__":
     unittest.main()

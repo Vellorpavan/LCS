@@ -1393,7 +1393,23 @@ class SemanticReasoner:
         for om in obj_matches:
             obj_scores[om.urn] = HybridSemanticRetriever.score_record(om, objective.lower(), obj_tokens, obj_exp, set())
 
+        def _infer_resp_kind(r_text: str, fallback: str = "general") -> str:
+            if fallback and fallback not in ("explicit", "general"):
+                return fallback
+            toks = set(re.split(r"[^a-z0-9]+", (r_text or "").lower()))
+            if toks & {"test", "tests", "testing", "pytest", "unittest", "tdd"}:
+                return "testing"
+            if toks & {"review", "audit", "verify", "verification", "validate", "validation", "evaluate"}:
+                return "verification"
+            if toks & {"document", "documentation", "docs", "readme", "runbook", "manual", "guide"}:
+                return "documentation"
+            if toks & {"research", "synthesize", "compare", "analyze", "analyse", "literature", "investigate"}:
+                return "research"
+            return "implementation"
+
         selected_by_urn: Dict[str, CapabilitySelection] = {}
+        extra_selections: List[CapabilitySelection] = []
+        req_kind_by_id: Dict[str, str] = {r.id: _infer_resp_kind(r.text, str(r.kind or "")) for r in requirements}
         rejected: List[Dict[str, str]] = []
         gaps: List[CapabilityGap] = []
         agent_cache: Dict[str, Optional[Any]] = {}
@@ -1598,7 +1614,47 @@ class SemanticReasoner:
                 if same_identity_sel is not None:
                     existing_sel = same_identity_sel
                     if req.id not in existing_sel.covers_requirements:
-                        existing_sel.covers_requirements.append(req.id)
+                        existing_kinds = {req_kind_by_id.get(rid, "general") for rid in existing_sel.covers_requirements}
+                        this_kind = req_kind_by_id.get(req.id, "general")
+                        cache_key = (req.id, m.urn)
+                        if cache_key not in agent_cache:
+                            agent_cache[cache_key] = cls._match_existing_agent(m, req, agent_records, active_host)
+                        req_agent = agent_cache[cache_key]
+                        distinct_existing_agent = req_agent is not None and req_agent.name != existing_sel.agent_id
+                        distinct_responsibility = bool(this_kind) and this_kind not in existing_kinds and this_kind != "general"
+                        if distinct_existing_agent or distinct_responsibility:
+                            # Autonomous 1:N / M:N: same capability URN equips a distinct specialist
+                            # responsibility (hydrated once in core_bridge, executed independently).
+                            already_extra = any(
+                                (es.urn == m.urn or es.urn == existing_sel.urn)
+                                and req.id in es.covers_requirements
+                                for es in extra_selections
+                            )
+                            if not already_extra:
+                                dyn_role = None
+                                if req_agent is None:
+                                    _rdig = hashlib.sha256(f"{objective}:{existing_sel.urn}:{this_kind}".encode("utf-8")).hexdigest()[:6]
+                                    dyn_role = f"dynamic-{this_kind}-specialist-{_rdig}"
+                                delivs_ex, cmds_ex = cls._derive_deliverables_and_commands(m.name, m.description or "", [req])
+                                extra_selections.append(
+                                    CapabilitySelection(
+                                        urn=existing_sel.urn,
+                                        name=existing_sel.name,
+                                        resource_type=existing_sel.resource_type,
+                                        covers_requirements=[req.id],
+                                        agent_urn=req_agent.urn if req_agent else None,
+                                        agent_id=req_agent.name if req_agent else None,
+                                        agent_source=getattr(getattr(req_agent, "provenance", None), "source_path", None) if req_agent else None,
+                                        role=req_agent.name if req_agent else dyn_role,
+                                        paired_skills=[m.urn],
+                                        justification=f"Autonomous shared-capability assignment for distinct responsibility '{this_kind}' on {req.id} (score={best_score:.1f})",
+                                        expected_deliverables=delivs_ex,
+                                        verification_commands=cmds_ex,
+                                        relevance_score=best_score,
+                                    )
+                                )
+                        else:
+                            existing_sel.covers_requirements.append(req.id)
                     existing_sel.relevance_score = max(existing_sel.relevance_score, best_score)
                     covered_domains_for_req.add(m_dom)
                     covered_anchors_for_req |= m_anchors
@@ -1875,7 +1931,8 @@ class SemanticReasoner:
 
         # Rank selections by relevance score and apply max_steps only as an explicit resource safeguard,
         # recalculating gaps for any requirement left uncovered after truncation.
-        ranked_selections = sorted(selected_by_urn.values(), key=lambda s: s.relevance_score, reverse=True)
+        all_selections = list(selected_by_urn.values()) + extra_selections
+        ranked_selections = sorted(all_selections, key=lambda s: s.relevance_score, reverse=True)
         if max_steps is not None and max_steps > 0 and len(ranked_selections) > max_steps:
             dropped_selections = ranked_selections[max_steps:]
             ranked_selections = ranked_selections[:max_steps]
@@ -1894,11 +1951,10 @@ class SemanticReasoner:
                                 suggested_discovery_urn=discovery_urn,
                             ))
                             existing_gap_ids.add(rid)
-        selected_by_urn = {s.urn: s for s in ranked_selections}
 
         # Re-derive deliverables/commands with full covered requirements
         req_by_id = {r.id: r for r in requirements}
-        for sel in selected_by_urn.values():
+        for sel in ranked_selections:
             cov_reqs = [req_by_id[rid] for rid in sel.covers_requirements if rid in req_by_id]
             rec = next((r for r in all_records if r.urn == sel.urn), None)
             delivs, cmds = cls._derive_deliverables_and_commands(
@@ -1907,7 +1963,7 @@ class SemanticReasoner:
             sel.expected_deliverables = delivs
             sel.verification_commands = cmds
 
-        selections = list(selected_by_urn.values())
+        selections = ranked_selections
         # Multi-skill composition: link complementary skills assigned to the same installed agent
         skills_by_agent: Dict[str, List[str]] = {}
         for sel in selections:
