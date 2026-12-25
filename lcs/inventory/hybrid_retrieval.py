@@ -246,7 +246,7 @@ def stem_token(token: str) -> frozenset[str]:
     if t in ("architectural", "architecture", "archviz"):
         variants.update({"architecture", "archviz"})
     if t in ("visualize", "visualization"):
-        variants.update({"visualization", "archviz"})
+        variants.update({"visualize", "visualization"})
     if t in ("dashboard", "dashboards"):
         variants.update({"dashboard", "dashboard-builder"})
     return frozenset(variants)

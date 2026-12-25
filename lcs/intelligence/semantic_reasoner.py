@@ -583,7 +583,7 @@ class SemanticReasoner:
             m_name_ordered = [t for t in re.split(r"[^a-z0-9_+#]+", m_name) if t]
             m_name_anchors = [
                 t for t in m_name_ordered
-                if len(t) >= 2 and t not in _role_suffixes and t not in _generic_overlap_stop
+                if len(t) >= 2 and t not in STOPWORDS and t not in _role_suffixes and t not in _generic_overlap_stop
             ]
             if m_name_anchors:
                 # Exact token matching (never raw substring!) so short anchors like
@@ -607,9 +607,17 @@ class SemanticReasoner:
             m_stemmed = set(m_words)
             for mw in m_words:
                 m_stemmed |= stem_token(mw)
-            overlap_cnt = len((q_exp - _generic_overlap_stop) & (m_stemmed - _generic_overlap_stop))
-            skill_overlap = len((skill_words - _generic_overlap_stop) & (m_stemmed - _generic_overlap_stop))
-            if skill_overlap < 1:
+            _ov_stop = _generic_overlap_stop | STOPWORDS | {"via", "per"}
+            overlap_cnt = len((q_exp - _ov_stop) & (m_stemmed - _ov_stop))
+            skill_overlap = len((skill_words - _ov_stop) & (m_stemmed - _ov_stop))
+            # Prevent 1-word accidental cross-domain collisions (e.g. a messaging/triage agent
+            # matching a 3D camera skill on one generic word) when the agent name has no
+            # domain anchor matching the skill/requirement.
+            _has_matching_anchor = bool(m_name_anchors) and any(
+                a in q_exp or a in skill_ctx_tokens or any(s in q_exp for s in TECHNICAL_SYNONYMS.get(a, []))
+                for a in m_name_anchors
+            )
+            if skill_overlap < (1 if _has_matching_anchor else 2):
                 continue
             if sc < 20.0 and overlap_cnt < 2:
                 continue
@@ -1042,7 +1050,14 @@ class SemanticReasoner:
                 or any(rt in a or a in rt for a in anchors)
             ]
             non_generic_desc_hits = [rt for rt in desc_purpose_hits if rt not in _generic_broad_nouns]
-            if not distinctive_hits or (desc_substantial and len(set(desc_purpose_hits)) < 2 and not non_generic_desc_hits):
+            distinct_desc_hits = len(set(desc_purpose_hits))
+            distinct_req_subj = len(set(req_subject))
+            single_word_weak_cov = (
+                desc_substantial
+                and distinct_desc_hits < 2
+                and (not non_generic_desc_hits or distinct_req_subj >= 6)
+            )
+            if not distinctive_hits or single_word_weak_cov:
                 return EligibilityVerdict(
                     eligible=False,
                     matched_requirement=requirement_text,
