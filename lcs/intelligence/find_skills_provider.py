@@ -271,7 +271,11 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         "add", "make", "use", "fix", "update", "deploy", "run", "install",
         "help", "manage", "enable", "handle", "generate", "develop", "design",
         "check", "verify", "test", "ensure", "support", "author", "module",
-        "cluster",
+        "cluster", "analyze", "analyse", "perform", "recommend", "prioritize",
+        "prioritized", "synthesize", "evaluate", "assess", "inspect", "audit",
+        "review", "research", "compare", "explain", "summarize", "draft",
+        "produce", "balance", "identify", "determine", "resolve", "investigate",
+        "provide", "prepare", "conduct", "apply", "integrate", "using", "across",
     }
     cleaned_req = re.sub(r"^\s*/?call-me\b[:\s]*", "", requirement_text or "", flags=re.IGNORECASE)
     cleaned_obj = re.sub(r"^\s*/?call-me\b[:\s]*", "", objective or "", flags=re.IGNORECASE)
@@ -315,14 +319,20 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         queries.append(" ".join(core[:3]))
     elif len(core) >= 2:
         queries.append(" ".join(core[:2]))
+    # Include middle/late domain terms (e.g. "geospatial clustering" after "urban pedestrian collision")
+    # so long requirements don't spend the entire search budget on only the leading phrase.
+    if len(core) >= 5:
+        queries.append(" ".join(core[3:5]))
     if core:
         queries.append(core[0])
+        if len(core) >= 4 and len(core[3]) >= 5:
+            queries.append(core[3])
     elif requirement_text.strip():
         queries.append(requirement_text.strip()[:40])
     if syn_terms:
         queries.append(" ".join(syn_terms[:3]))
 
-    # Deduplicate preserving order, max 4 diverse queries per requirement
+    # Deduplicate preserving order, max 5 diverse queries per requirement
     seen: Set[str] = set()
     unique: List[str] = []
     for q in queries:
@@ -330,7 +340,7 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         if qn and qn not in seen:
             seen.add(qn)
             unique.append(qn)
-    return unique[:4]
+    return unique[:5]
 
 
 def parse_skills_find_output(stdout: str) -> List[ExternalSkillCandidate]:
