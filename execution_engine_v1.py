@@ -1514,24 +1514,23 @@ class ExecutionEngineV1:
                         "server_cmd": server_cmd,
                     })
 
-                if not abort_dispatch:
-                    for item in prepared_batch:
-                        step = item["step"]
-                        fut = executor.submit(
-                            _execute_capability_worker,
-                            step.capability_urn,
-                            item["resolved_args"],
-                            step_timeout,
-                            item["skill_meta"],
-                            item["server_cmd"],
-                        )
-                        running_futures[fut] = {
-                            "step": step,
-                            "step_rec_id": item["step_rec_id"],
-                            "step_start": item["step_start"],
-                            "resolved_args": item["resolved_args"],
-                            "input_cas_digest": item["input_cas_digest"],
-                        }
+                for item in prepared_batch:
+                    step = item["step"]
+                    fut = executor.submit(
+                        _execute_capability_worker,
+                        step.capability_urn,
+                        item["resolved_args"],
+                        step_timeout,
+                        item["skill_meta"],
+                        item["server_cmd"],
+                    )
+                    running_futures[fut] = {
+                        "step": step,
+                        "step_rec_id": item["step_rec_id"],
+                        "step_start": item["step_start"],
+                        "resolved_args": item["resolved_args"],
+                        "input_cas_digest": item["input_cas_digest"],
+                    }
 
                 if (abort_dispatch or execution_failed) and not running_futures:
                     break
