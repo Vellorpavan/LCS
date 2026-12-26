@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 OFFICIAL_FIND_SKILLS_REPO = "vercel-labs/skills"
 OFFICIAL_FIND_SKILLS_SPEC = "vercel-labs/skills@find-skills"
-PINNED_SKILLS_CLI = "skills@1.4.4"
+PINNED_SKILLS_CLI = "skills@1.12.2"
 MIN_NODE_VERSION: Tuple[int, int] = (22, 20)
 
 DEFAULT_TRUSTED_OWNERS: Set[str] = {

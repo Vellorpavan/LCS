@@ -982,13 +982,20 @@ class SemanticReasoner:
                 relevance_score=0.0,
             )
 
-        # Explicit identifier / nonexistent-entity grounding guard (skip target deliverable filenames like foo_bar.py)
+        # Explicit identifier / nonexistent-entity grounding guard (skip target deliverable filenames
+        # like foo_bar.py and numeric performance/measurement units like 100ms, 500mb, 1024px).
+        _MEASURE_UNIT_RE = re.compile(
+            r"^\d+(?:ms|s|sec|min|hr|hz|khz|mhz|ghz|b|kb|mb|gb|tb|px|em|rem|dpi|fps|rpm|db|mw|kw|mv|kv|ma|nm|um|mm|cm|km|kg|mg|deg|bps|kbps|mbps|gbps)$"
+        )
         req_no_files = re.sub(r"\b[a-z0-9_.-]+\.(?:py|ts|tsx|js|jsx|md|json|yaml|yml|toml|sql|sh|rs|go|html|css)\b", " ", (requirement_text or objective).lower())
         explicit_ids = [
             tok for tok in re.split(r"[^a-z0-9_]+", req_no_files)
-            if ("nonexistent" in tok)
-            or ("_" in tok and re.search(r"\d{2,}", tok) and len(tok) >= 6)
-            or re.search(r"[a-z]+\d{3,}|\d{3,}[a-z]+", tok)
+            if not _MEASURE_UNIT_RE.match(tok)
+            and (
+                ("nonexistent" in tok)
+                or ("_" in tok and re.search(r"\d{2,}", tok) and len(tok) >= 6)
+                or re.search(r"[a-z]+\d{3,}|\d{3,}[a-z]+", tok)
+            )
         ]
         if explicit_ids:
             cand_blob = f"{c_name} {purpose_text} {c_inst[:1500]}"
