@@ -1364,8 +1364,11 @@ class ExecutionEngineV1:
                         break
                     ready_step_ids = []
 
-                # 2. Dispatch ready steps concurrently
+                # 2. Prepare all ready steps first (durability/CAS/audit/metadata on supervisor thread),
+                # then submit them together so independent branches truly overlap instead of waiting
+                # behind each sibling's SQLite commits and CAS fsyncs.
                 abort_dispatch = False
+                prepared_batch: List[Dict[str, Any]] = []
                 for s_id in ready_step_ids:
                     pending_step_ids.remove(s_id)
                     dispatched_step_ids.add(s_id)
@@ -1501,14 +1504,34 @@ class ExecutionEngineV1:
                     elif step.capability_urn.startswith("urn:lcs:tool:"):
                         server_cmd = self.mcp_handler.find_server_command(step.capability_urn)
 
-                    fut = executor.submit(_execute_capability_worker, step.capability_urn, resolved_args, step_timeout, skill_meta, server_cmd)
-                    running_futures[fut] = {
+                    prepared_batch.append({
                         "step": step,
                         "step_rec_id": step_rec_id,
                         "step_start": step_start,
                         "resolved_args": resolved_args,
-                        "input_cas_digest": input_cas_digest
-                    }
+                        "input_cas_digest": input_cas_digest,
+                        "skill_meta": skill_meta,
+                        "server_cmd": server_cmd,
+                    })
+
+                if not abort_dispatch:
+                    for item in prepared_batch:
+                        step = item["step"]
+                        fut = executor.submit(
+                            _execute_capability_worker,
+                            step.capability_urn,
+                            item["resolved_args"],
+                            step_timeout,
+                            item["skill_meta"],
+                            item["server_cmd"],
+                        )
+                        running_futures[fut] = {
+                            "step": step,
+                            "step_rec_id": item["step_rec_id"],
+                            "step_start": item["step_start"],
+                            "resolved_args": item["resolved_args"],
+                            "input_cas_digest": item["input_cas_digest"],
+                        }
 
                 if (abort_dispatch or execution_failed) and not running_futures:
                     break
