@@ -803,8 +803,13 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
             v_unadapted = ctx.call_me.verify_deliverables(run_id=run_id, expected_files=["app.py", "README.md", "review.txt"], workspace_root=ws)
             self.assertFalse(v_unadapted["sync_verified"])
 
-            # Adapt component, resolve error, record reactivation, and publish complete final review with digests -> passes!
-            mgr.mark_component_adapted(s_cli["step_id"], r_cli, invocation_id=inv_cli, adaptation_evidence={"fixed": True}, require_evidence=True)
+            # Adapt affected component and any transitively stale downstream components,
+            # resolve error, record reactivation, and publish complete final review with digests -> passes!
+            for stale_comp in list(mgr.get_stale_components()):
+                sc_name = stale_comp.get("name")
+                sc_role = stale_comp.get("owner_role") or r_cli
+                sc_inv = {r_cli: inv_cli, r_doc: inv_doc, r_rev: inv_rev}.get(sc_role, inv_cli)
+                mgr.mark_component_adapted(sc_name, sc_role, invocation_id=sc_inv, adaptation_evidence={"fixed": True}, require_evidence=True)
             ctx.call_me.record_step_execution(
                 run_id=run_id, step_id=s_cli["step_id"], actual_role=r_cli,
                 invocation_id=inv_cli, attempt_phase="adaptation", outcome="ADAPTED",
@@ -1836,6 +1841,50 @@ class TestCollectiveIntelligenceV1(unittest.TestCase):
         self.assertIn("kalimba-synth", [r.name for r in HybridSemanticRetriever.search(recs, "kalimba thumb piano", limit=5)])
         del recs[20]
         self.assertEqual(HybridSemanticRetriever.search(recs, "kalimba thumb piano", limit=5), [])
+
+    def test_23_transitive_material_change_propagation_and_reactivation_roles(self) -> None:
+        from lcs.sync.contract import ProjectContractManager
+
+        ws = self._make_ws()
+        mgr = ProjectContractManager(ws)
+        mgr.contract["components"] = {
+            "api": {"name": "api", "owner_role": "backend-eng", "status": "CURRENT", "depends_on": []},
+            "client": {"name": "client", "owner_role": "frontend-eng", "status": "CURRENT", "depends_on": ["api"]},
+            "docs": {"name": "docs", "owner_role": "doc-writer", "status": "CURRENT", "depends_on": []},
+        }
+        mgr.contract["interfaces"] = {
+            "user_schema": {"provider": "client", "consumers": ["docs"], "schema_spec": {}}
+        }
+        mgr._save()
+
+        entry = mgr.publish_contribution(
+            contributor_role="backend-eng",
+            invocation_id="conv-back-101",
+            kind="decision",
+            topic="Rename user.id field to user.uuid",
+            payload={"old": "id", "new": "uuid"},
+            affects_components=["api"],
+            run_id="req-mat-change-1",
+            plan_revision=0,
+        )
+        self.assertTrue(entry["is_material_change"])
+        self.assertEqual(entry["affected_components_transitive"], ["api", "client", "docs"])
+        self.assertEqual(entry["reactivation_required_roles"], ["doc-writer", "frontend-eng"])
+        self.assertFalse(entry["replan_recommended"])
+        for cname in ("api", "client", "docs"):
+            self.assertEqual(mgr.contract["components"][cname]["status"], "NEEDS_UPDATE")
+
+        gap_entry = mgr.publish_contribution(
+            contributor_role="frontend-eng",
+            invocation_id="conv-front-102",
+            kind="missing_expertise",
+            topic="Need WebGL shader specialist",
+            payload={"gap": "GLSL fragment shader"},
+            run_id="req-mat-change-1",
+            plan_revision=0,
+        )
+        self.assertTrue(gap_entry["is_material_change"])
+        self.assertTrue(gap_entry["replan_recommended"])
 
 
 if __name__ == "__main__":

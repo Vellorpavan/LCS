@@ -374,3 +374,40 @@ def test_cli_setup_subcommand_e2e(test_env, monkeypatch, capsys):
     data = json.loads(captured.out)
     assert data["status"] in ("SUCCESS", "WARNING")
     assert "overall_health" in data
+
+
+def test_opencode_global_install_uses_xdg_config_and_uninstalls_cleanly(test_env):
+    """OpenCode global command installs under ~/.config/opencode/commands/call-me.md."""
+    mock_home = test_env["home"]
+    mock_ws = test_env["workspace"]
+    installed = SlashCommandGenerator.install_opencode(mock_ws, is_global=True, home_dir=mock_home, overwrite=True)
+    expected = os.path.join(mock_home, ".config", "opencode", "commands", "call-me.md")
+    assert installed == expected
+    assert os.path.isfile(expected)
+
+    # Also ensure legacy ~/.opencode/commands/call-me.md is cleaned up on global uninstall
+    legacy = os.path.join(mock_home, ".opencode", "commands", "call-me.md")
+    os.makedirs(os.path.dirname(legacy), exist_ok=True)
+    with open(legacy, "w", encoding="utf-8") as f:
+        f.write(SlashCommandGenerator.OPENCODE_COMMAND_TEMPLATE)
+    assert SlashCommandGenerator.uninstall(mock_ws, "opencode", is_global=True, home_dir=mock_home) is True
+    assert not os.path.exists(expected)
+    assert not os.path.exists(legacy)
+
+
+def test_config_resolve_falls_back_when_global_state_unwritable(test_env, monkeypatch):
+    """Under sandboxes where ~/.lcs exists but is unwritable, resolve() falls back to workspace .lcs."""
+    mock_home = test_env["home"]
+    proj = os.path.join(test_env["tmp_path"], "sandbox_proj")
+    os.makedirs(proj, exist_ok=True)
+    global_dir = os.path.join(mock_home, ".lcs")
+    os.makedirs(global_dir, exist_ok=True)
+    with open(os.path.join(global_dir, "lcs.db"), "wb") as f:
+        f.write(b"sqlite")
+
+    monkeypatch.chdir(proj)
+    monkeypatch.setattr(LCSConfig, "_is_state_dir_writable", staticmethod(lambda _p: False))
+    cfg = LCSConfig.resolve(home_override=mock_home, workspace_root=proj)
+    assert cfg.is_project_local is True
+    assert cfg.root_dir == os.path.realpath(os.path.join(proj, ".lcs"))
+

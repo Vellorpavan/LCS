@@ -84,13 +84,15 @@ def test_01_concurrent_fan_out_execution(lcs_setup):
     ctx = lcs_setup
     ws = ctx.config.root_dir
 
-    # Create two python scripts that sleep for 0.35s
+    # Create two python scripts that sleep for 0.5s and emit start/end timestamps
+    # so we verify true concurrent execution overlap instead of relying on brittle
+    # wall-clock startup overhead across CI runners.
     script_a = os.path.join(ws, "task_a.py")
     script_b = os.path.join(ws, "task_b.py")
     with open(script_a, "w") as f:
-        f.write("import time, json\ntime.sleep(0.35)\nprint(json.dumps({'result': 'A_DONE'}))\n")
+        f.write("import time, json\ns = time.time()\ntime.sleep(0.5)\ne = time.time()\nprint(json.dumps({'result': 'A_DONE', 'start': s, 'end': e}))\n")
     with open(script_b, "w") as f:
-        f.write("import time, json\ntime.sleep(0.35)\nprint(json.dumps({'result': 'B_DONE'}))\n")
+        f.write("import time, json\ns = time.time()\ntime.sleep(0.5)\ne = time.time()\nprint(json.dumps({'result': 'B_DONE', 'start': s, 'end': e}))\n")
 
     step_a = PlanStep(
         step_id="step-a",
@@ -141,8 +143,15 @@ def test_01_concurrent_fan_out_execution(lcs_setup):
 
     assert res.lifecycle_state.value == "SUCCEEDED"
     assert res.completed_steps == 2
-    # If executed sequentially, elapsed >= 1.4s with process overhead; concurrent execution takes ~0.4-0.9s
-    assert elapsed < 1.35, f"Expected concurrent execution under 1.35s, took {elapsed:.3f}s"
+    import json
+    out_a = json.loads(res.outputs["step-a"]["stdout"])
+    out_b = json.loads(res.outputs["step-b"]["stdout"])
+    assert "start" in out_a and "end" in out_a and "start" in out_b and "end" in out_b
+    overlap = min(out_a["end"], out_b["end"]) - max(out_a["start"], out_b["start"])
+    assert overlap > 0.1, (
+        f"Expected concurrent execution overlap > 0.1s, got {overlap:.3f}s "
+        f"(A=[{out_a['start']:.3f}, {out_a['end']:.3f}], B=[{out_b['start']:.3f}, {out_b['end']:.3f}], elapsed={elapsed:.3f}s)"
+    )
 
 
 def test_02_fan_in_parameter_aggregation(lcs_setup):

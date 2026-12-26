@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 OFFICIAL_FIND_SKILLS_REPO = "vercel-labs/skills"
 OFFICIAL_FIND_SKILLS_SPEC = "vercel-labs/skills@find-skills"
-PINNED_SKILLS_CLI = "skills@1.4.4"
+PINNED_SKILLS_CLI = "skills@1.12.2"
 MIN_NODE_VERSION: Tuple[int, int] = (22, 20)
 
 DEFAULT_TRUSTED_OWNERS: Set[str] = {
@@ -271,7 +271,11 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         "add", "make", "use", "fix", "update", "deploy", "run", "install",
         "help", "manage", "enable", "handle", "generate", "develop", "design",
         "check", "verify", "test", "ensure", "support", "author", "module",
-        "cluster",
+        "cluster", "analyze", "analyse", "perform", "recommend", "prioritize",
+        "prioritized", "synthesize", "evaluate", "assess", "inspect", "audit",
+        "review", "research", "compare", "explain", "summarize", "draft",
+        "produce", "balance", "identify", "determine", "resolve", "investigate",
+        "provide", "prepare", "conduct", "apply", "integrate", "using", "across",
     }
     cleaned_req = re.sub(r"^\s*/?call-me\b[:\s]*", "", requirement_text or "", flags=re.IGNORECASE)
     cleaned_obj = re.sub(r"^\s*/?call-me\b[:\s]*", "", objective or "", flags=re.IGNORECASE)
@@ -315,14 +319,20 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         queries.append(" ".join(core[:3]))
     elif len(core) >= 2:
         queries.append(" ".join(core[:2]))
+    # Include middle/late domain terms (e.g. "geospatial clustering" after "urban pedestrian collision")
+    # so long requirements don't spend the entire search budget on only the leading phrase.
+    if len(core) >= 5:
+        queries.append(" ".join(core[3:5]))
     if core:
         queries.append(core[0])
+        if len(core) >= 4 and len(core[3]) >= 5:
+            queries.append(core[3])
     elif requirement_text.strip():
         queries.append(requirement_text.strip()[:40])
     if syn_terms:
         queries.append(" ".join(syn_terms[:3]))
 
-    # Deduplicate preserving order, max 4 diverse queries per requirement
+    # Deduplicate preserving order, max 5 diverse queries per requirement
     seen: Set[str] = set()
     unique: List[str] = []
     for q in queries:
@@ -330,7 +340,7 @@ def generate_discovery_queries(requirement_text: str, objective: str = "") -> Li
         if qn and qn not in seen:
             seen.add(qn)
             unique.append(qn)
-    return unique[:4]
+    return unique[:5]
 
 
 def parse_skills_find_output(stdout: str) -> List[ExternalSkillCandidate]:
@@ -759,15 +769,39 @@ class FindSkillsAcquisitionCoordinator:
                     error=f"Unsafe path segment in candidate spec '{candidate.package_spec}'",
                 )
 
+        authorized_commit = (candidate.resolved_commit or "").strip().lower()
         resolved_repo, resolved_commit = (
             self.resolve_commit_fn(candidate)
             if self.resolve_commit_fn is not None
             else resolve_upstream_commit(candidate, run_fn=self.run_fn)
         )
+        normalized_resolved_commit = (resolved_commit or "").strip().lower()
+        if (
+            authorized_commit
+            and _COMMIT_SHA_RE.match(authorized_commit)
+            and normalized_resolved_commit
+            and normalized_resolved_commit != authorized_commit
+        ):
+            return AcquisitionReceipt(
+                package_spec=candidate.package_spec,
+                skill_name=candidate.skill,
+                source_url=candidate.skills_sh_url,
+                policy=self.policy.value,
+                authorization_decision="INTEGRITY_MISMATCH",
+                command=cmd,
+                resolved_repo=resolved_repo or candidate.resolved_repo or None,
+                resolved_commit=normalized_resolved_commit or None,
+                scope=scope,
+                error=(
+                    f"Upstream commit moved since authorization "
+                    f"({authorized_commit[:12]} != {normalized_resolved_commit[:12]}); refusing unverified install"
+                ),
+            )
         if resolved_repo:
             candidate.resolved_repo = resolved_repo
-        if resolved_commit:
-            candidate.resolved_commit = resolved_commit
+        if normalized_resolved_commit:
+            candidate.resolved_commit = normalized_resolved_commit
+        expected_commit = authorized_commit if _COMMIT_SHA_RE.match(authorized_commit) else (candidate.resolved_commit or "").strip().lower()
 
         if self.require_pinned_commit and not _COMMIT_SHA_RE.match(candidate.resolved_commit or ""):
             return AcquisitionReceipt(
@@ -986,8 +1020,8 @@ class FindSkillsAcquisitionCoordinator:
                 except Exception:
                     pass
             existing_entry = (lock_data.get("skills") or {}).get(candidate.skill) or {}
-            existing_commit = existing_entry.get("commit")
-            if existing_commit and candidate.resolved_commit and existing_commit != candidate.resolved_commit:
+            existing_commit = (existing_entry.get("commit") or "").strip().lower()
+            if existing_commit and expected_commit and existing_commit != expected_commit:
                 _cleanup_partial()
                 return AcquisitionReceipt(
                     package_spec=candidate.package_spec,
@@ -998,10 +1032,10 @@ class FindSkillsAcquisitionCoordinator:
                     command=cmd,
                     exit_code=proc.returncode,
                     resolved_repo=candidate.resolved_repo or None,
-                    resolved_commit=candidate.resolved_commit or None,
+                    resolved_commit=expected_commit or None,
                     scope=scope,
                     latency_ms=elapsed,
-                    error=f"Lockfile commit mismatch ({existing_commit[:12]} != {candidate.resolved_commit[:12]})",
+                    error=f"Lockfile commit mismatch ({existing_commit[:12]} != {expected_commit[:12]})",
                 )
             lock_data["skills"][candidate.skill] = {
                 **existing_entry,
