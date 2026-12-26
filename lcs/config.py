@@ -55,6 +55,32 @@ class LCSConfig:
         """True if this configuration is project-local."""
         return not self.is_user_global
 
+    @staticmethod
+    def _is_state_dir_writable(dir_path: str) -> bool:
+        """Returns True if dir_path and its existing lcs.db accept real writes (sandbox-safe)."""
+        if not os.path.isdir(dir_path):
+            return False
+        probe_path = os.path.join(dir_path, f".lcs_write_probe_{os.getpid()}")
+        try:
+            fd = os.open(probe_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.close(fd)
+            finally:
+                try:
+                    os.unlink(probe_path)
+                except OSError:
+                    pass
+        except OSError:
+            return False
+        db_file = os.path.join(dir_path, "lcs.db")
+        if os.path.exists(db_file):
+            try:
+                with open(db_file, "ab"):
+                    pass
+            except OSError:
+                return False
+        return True
+
     @classmethod
     def resolve(
         cls,
@@ -70,8 +96,8 @@ class LCSConfig:
           2. is_global=True -> persistent user state directory
           3. LCS_ROOT environment variable
           4. .lcs in workspace_root / current working directory if exists (project-local isolation)
-          5. Persistent user state directory if initialized (contains lcs.db)
-          6. Default to local .lcs in current working directory
+          5. Persistent user state directory if initialized (contains lcs.db) AND writable
+          6. Default to local .lcs in current working directory (sandbox-safe fallback)
         """
         user_state_dir = cls.get_user_state_dir(home_override=home_override)
         ws = workspace_root or os.getcwd()
@@ -87,10 +113,11 @@ class LCSConfig:
             root = os.path.realpath(local_candidate)
         elif os.path.exists(local_candidate):
             root = os.path.realpath(local_candidate)
-        elif os.path.exists(os.path.join(user_state_dir, "lcs.db")):
+        elif os.path.exists(os.path.join(user_state_dir, "lcs.db")) and cls._is_state_dir_writable(user_state_dir):
             root = user_state_dir
         else:
             # Default to local .lcs in current working directory for localized project isolation
+            # (also provides seamless fallback under sandboxes like Codex workspace-write).
             root = os.path.realpath(local_candidate)
 
         if schema_override:

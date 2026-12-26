@@ -348,6 +348,16 @@ When the user invokes `/call-me <objective>`:
         return file_path
 
     @classmethod
+    def _opencode_global_commands_dir(cls, home_dir: Optional[str] = None) -> str:
+        """Returns the OpenCode global commands directory (XDG config path)."""
+        if home_dir:
+            return os.path.join(home_dir, ".config", "opencode", "commands")
+        xdg_config = os.environ.get("XDG_CONFIG_HOME")
+        if xdg_config:
+            return os.path.join(xdg_config, "opencode", "commands")
+        return os.path.join(os.path.expanduser("~"), ".config", "opencode", "commands")
+
+    @classmethod
     def install_opencode(
         cls,
         workspace_root: str,
@@ -357,8 +367,7 @@ When the user invokes `/call-me <objective>`:
     ) -> str:
         """Installs the OpenCode /call-me slash-command markdown."""
         if is_global:
-            home = home_dir or os.path.expanduser("~")
-            target_dir = os.path.join(home, ".opencode", "commands")
+            target_dir = cls._opencode_global_commands_dir(home_dir=home_dir)
         else:
             target_dir = os.path.join(workspace_root, ".opencode", "commands")
         os.makedirs(target_dir, exist_ok=True)
@@ -402,11 +411,14 @@ When the user invokes `/call-me <objective>`:
         overwrite: bool = False
     ) -> Dict[str, str]:
         """Installs /call-me command artifacts across all genuinely supported host environments."""
-        return {
+        result = {
             "ANTIGRAVITY": cls.install_antigravity(workspace_root, is_global=is_global, home_dir=home_dir, overwrite=overwrite),
             "CLAUDE_CODE": cls.install_claude_code(workspace_root, is_global=is_global, home_dir=home_dir, overwrite=overwrite),
             "OPENCODE": cls.install_opencode(workspace_root, is_global=is_global, home_dir=home_dir, overwrite=overwrite),
         }
+        if is_global:
+            result["CODEX"] = cls.install_codex(workspace_root, is_global=True, home_dir=home_dir, overwrite=overwrite)
+        return result
 
     @classmethod
     def uninstall(
@@ -465,19 +477,24 @@ When the user invokes `/call-me <objective>`:
         elif env_upper == "OPENCODE":
             if is_global:
                 home = home_dir or os.path.expanduser("~")
-                target_dir = os.path.join(home, ".opencode", "commands")
+                candidate_dirs = [
+                    cls._opencode_global_commands_dir(home_dir=home_dir),
+                    os.path.join(home, ".opencode", "commands"),
+                ]
             else:
-                target_dir = os.path.join(workspace_root, ".opencode", "commands")
+                candidate_dirs = [os.path.join(workspace_root, ".opencode", "commands")]
 
-            path = os.path.join(target_dir, "call-me.md")
-            if os.path.exists(path) and cls._is_lcs_managed(path):
-                os.remove(path)
-                try:
-                    if os.path.exists(target_dir) and not os.listdir(target_dir):
-                        os.rmdir(target_dir)
-                except OSError:
-                    pass
-                return True
-            return False
+            removed = False
+            for target_dir in candidate_dirs:
+                path = os.path.join(target_dir, "call-me.md")
+                if os.path.exists(path) and cls._is_lcs_managed(path):
+                    os.remove(path)
+                    removed = True
+                    try:
+                        if os.path.exists(target_dir) and not os.listdir(target_dir):
+                            os.rmdir(target_dir)
+                    except OSError:
+                        pass
+            return removed
 
         return False

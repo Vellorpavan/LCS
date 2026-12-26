@@ -414,15 +414,50 @@ class ProjectContractManager:
         }
         contributions.append(entry)
 
-        # Propagate staleness to affected components on errors or breaking decisions
+        # Propagate staleness transitively to affected and downstream dependent components
+        # on errors or breaking decisions so affected specialists are deterministically reactivated.
+        affected_set: Set[str] = set()
+        reactivation_roles: Set[str] = set()
+        is_material = kind_l in ("error", "decision", "missing_expertise") and bool(affects_components or kind_l == "missing_expertise")
         if kind_l in ("error", "decision") and affects_components:
             self.contract["version"] = self.version + 1
             entry["contract_version"] = self.version
-            for cname in affects_components:
-                comp = self.contract.get("components", {}).get(cname)
-                if comp:
-                    comp["status"] = "NEEDS_UPDATE"
-                    comp["stale_reason"] = f"{kind_l.upper()} reported by {contributor_role}: {clean_topic}"
+            components = self.contract.get("components", {}) or {}
+            interfaces = self.contract.get("interfaces", {}) or {}
+            queue = [c for c in affects_components if c in components]
+            while queue:
+                cname = queue.pop(0)
+                if cname in affected_set:
+                    continue
+                affected_set.add(cname)
+                comp = components.get(cname) or {}
+                comp["status"] = "NEEDS_UPDATE"
+                comp["stale_reason"] = f"{kind_l.upper()} reported by {contributor_role}: {clean_topic}"
+                owner = (comp.get("owner_role") or "").strip()
+                if owner and owner != contributor_role:
+                    reactivation_roles.add(owner)
+                # Follow declared interface consumers whose provider is stale
+                for iface in interfaces.values():
+                    if iface.get("provider") == cname:
+                        for consumer in (iface.get("consumers") or []):
+                            if consumer in components and consumer not in affected_set:
+                                queue.append(consumer)
+                # Follow explicit component depends_on links
+                for other_name, other_comp in components.items():
+                    if other_name in affected_set:
+                        continue
+                    deps = other_comp.get("depends_on") or []
+                    if cname in deps:
+                        queue.append(other_name)
+        for tr in (target_roles or []):
+            t_clean = (tr or "").strip()
+            if t_clean and t_clean != contributor_role and is_material:
+                reactivation_roles.add(t_clean)
+
+        entry["is_material_change"] = is_material
+        entry["affected_components_transitive"] = sorted(affected_set)
+        entry["reactivation_required_roles"] = sorted(reactivation_roles)
+        entry["replan_recommended"] = kind_l == "missing_expertise"
 
         self.contract.setdefault("audit_trail", []).append({
             "event": f"COLLECTIVE_{kind_l.upper()}",
@@ -433,6 +468,9 @@ class ProjectContractManager:
             "run_id": effective_run_id,
             "plan_revision": plan_revision,
             "contract_version": self.version,
+            "is_material_change": is_material,
+            "affected_components": sorted(affected_set),
+            "reactivation_required_roles": sorted(reactivation_roles),
             "timestamp": entry["timestamp"],
         })
         self._save()

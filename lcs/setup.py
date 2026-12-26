@@ -140,7 +140,12 @@ class HostDetector:
             oc_evidence.append("Workspace .opencode/ or opencode.json detected")
 
         oc_cmd_path = (
-            os.path.join(home, ".opencode", "commands", "call-me.md")
+            os.path.join(
+                os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"),
+                "opencode",
+                "commands",
+                "call-me.md",
+            )
             if is_global
             else os.path.join(workspace, ".opencode", "commands", "call-me.md")
         )
@@ -163,6 +168,8 @@ class HostDetector:
             cdx_evidence.append(f"Directory exists: {cdx_global_agents}")
         if os.path.isdir(cdx_global_dir):
             cdx_evidence.append(f"Directory exists: {cdx_global_dir}")
+        if shutil.which("codex"):
+            cdx_evidence.append(f"Executable found in PATH: {shutil.which('codex')}")
         if any(k.startswith("CODEX_") for k in os.environ):
             cdx_evidence.append("Environment variable CODEX_* set")
 

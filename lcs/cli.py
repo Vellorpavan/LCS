@@ -1231,12 +1231,32 @@ def cmd_call_me_sync(ctx: LCSContext, args: argparse.Namespace) -> int:
             err = {"status": "SYNC_REJECTED", "error": str(exc)}
             print(json.dumps(err, indent=2) if getattr(args, "raw_json", False) else f"Error: {exc}")
             return 1
-        res = {"status": "SYNC_PUBLISHED", "contract_version": mgr.version, "contribution": entry}
+        res = {
+            "status": "SYNC_PUBLISHED",
+            "contract_version": mgr.version,
+            "contribution": entry,
+            "material_change": {
+                "is_material": bool(entry.get("is_material_change")),
+                "affected_components": entry.get("affected_components_transitive", []),
+                "reactivation_required_roles": entry.get("reactivation_required_roles", []),
+                "replan_recommended": bool(entry.get("replan_recommended")),
+            },
+        }
         print(json.dumps(res, indent=2) if getattr(args, "raw_json", False) else f"Published {args.kind} '{args.topic}' (v{mgr.version})")
         return 0
 
     stale = mgr.get_stale_components()
-    out = {"status": "OK", "contract_version": mgr.version, "stale_components": [c.get("name") for c in stale]}
+    reactivation_roles = sorted({
+        (c.get("owner_role") or "").strip()
+        for c in stale
+        if (c.get("owner_role") or "").strip()
+    })
+    out = {
+        "status": "OK",
+        "contract_version": mgr.version,
+        "stale_components": [c.get("name") for c in stale],
+        "reactivation_required_roles": reactivation_roles,
+    }
     print(json.dumps(out, indent=2))
     return 0
 
@@ -1341,8 +1361,9 @@ def cmd_install_command(ctx: LCSContext, args: argparse.Namespace) -> int:
             p = ctx.command_generator.install_claude_code(workspace, is_global=is_global, overwrite=overwrite)
             installed["Claude Code (.claude/commands/call-me.md)"] = p
         if env in ("opencode", "all"):
-            p = ctx.command_generator.install_opencode(workspace, overwrite=overwrite)
-            installed["OpenCode (.opencode/commands/call-me.md)"] = p
+            p = ctx.command_generator.install_opencode(workspace, is_global=is_global, overwrite=overwrite)
+            label = "OpenCode (~/.config/opencode/commands/call-me.md)" if is_global else "OpenCode (.opencode/commands/call-me.md)"
+            installed[label] = p
     except Exception as e:
         print(f"  [!] Installation Error: {e}", file=sys.stderr)
         return 1
