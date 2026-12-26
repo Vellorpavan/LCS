@@ -769,15 +769,39 @@ class FindSkillsAcquisitionCoordinator:
                     error=f"Unsafe path segment in candidate spec '{candidate.package_spec}'",
                 )
 
+        authorized_commit = (candidate.resolved_commit or "").strip().lower()
         resolved_repo, resolved_commit = (
             self.resolve_commit_fn(candidate)
             if self.resolve_commit_fn is not None
             else resolve_upstream_commit(candidate, run_fn=self.run_fn)
         )
+        normalized_resolved_commit = (resolved_commit or "").strip().lower()
+        if (
+            authorized_commit
+            and _COMMIT_SHA_RE.match(authorized_commit)
+            and normalized_resolved_commit
+            and normalized_resolved_commit != authorized_commit
+        ):
+            return AcquisitionReceipt(
+                package_spec=candidate.package_spec,
+                skill_name=candidate.skill,
+                source_url=candidate.skills_sh_url,
+                policy=self.policy.value,
+                authorization_decision="INTEGRITY_MISMATCH",
+                command=cmd,
+                resolved_repo=resolved_repo or candidate.resolved_repo or None,
+                resolved_commit=normalized_resolved_commit or None,
+                scope=scope,
+                error=(
+                    f"Upstream commit moved since authorization "
+                    f"({authorized_commit[:12]} != {normalized_resolved_commit[:12]}); refusing unverified install"
+                ),
+            )
         if resolved_repo:
             candidate.resolved_repo = resolved_repo
-        if resolved_commit:
-            candidate.resolved_commit = resolved_commit
+        if normalized_resolved_commit:
+            candidate.resolved_commit = normalized_resolved_commit
+        expected_commit = authorized_commit if _COMMIT_SHA_RE.match(authorized_commit) else (candidate.resolved_commit or "").strip().lower()
 
         if self.require_pinned_commit and not _COMMIT_SHA_RE.match(candidate.resolved_commit or ""):
             return AcquisitionReceipt(
@@ -996,8 +1020,8 @@ class FindSkillsAcquisitionCoordinator:
                 except Exception:
                     pass
             existing_entry = (lock_data.get("skills") or {}).get(candidate.skill) or {}
-            existing_commit = existing_entry.get("commit")
-            if existing_commit and candidate.resolved_commit and existing_commit != candidate.resolved_commit:
+            existing_commit = (existing_entry.get("commit") or "").strip().lower()
+            if existing_commit and expected_commit and existing_commit != expected_commit:
                 _cleanup_partial()
                 return AcquisitionReceipt(
                     package_spec=candidate.package_spec,
@@ -1008,10 +1032,10 @@ class FindSkillsAcquisitionCoordinator:
                     command=cmd,
                     exit_code=proc.returncode,
                     resolved_repo=candidate.resolved_repo or None,
-                    resolved_commit=candidate.resolved_commit or None,
+                    resolved_commit=expected_commit or None,
                     scope=scope,
                     latency_ms=elapsed,
-                    error=f"Lockfile commit mismatch ({existing_commit[:12]} != {candidate.resolved_commit[:12]})",
+                    error=f"Lockfile commit mismatch ({existing_commit[:12]} != {expected_commit[:12]})",
                 )
             lock_data["skills"][candidate.skill] = {
                 **existing_entry,

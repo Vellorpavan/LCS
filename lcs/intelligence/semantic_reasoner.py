@@ -552,10 +552,17 @@ class SemanticReasoner:
             )
             if _sw_agent_scoped and not _skill_or_req_sw:
                 continue
-            if agent_prof.responsibility == "error_resolution" and not (
-                req_tokens & {"fix", "debug", "error", "errors", "fail", "failing", "failed", "broken", "crash", "resolve", "troubleshoot"}
-            ):
-                continue
+            if agent_prof.responsibility == "error_resolution":
+                _err_sanitized = re.sub(
+                    r"\b(?:error|errors)[-\s]+(?:correction|correcting|mitigation|rate|rates|budget|margin|bounds?|handling|recovery|propagation|analysis|distribution|bars?|model|models)\b",
+                    " ",
+                    req_lower,
+                )
+                _err_req_tokens = set(re.split(r"[^a-z0-9_+#]+", _err_sanitized))
+                if not (
+                    _err_req_tokens & {"fix", "debug", "error", "errors", "fail", "failing", "failed", "broken", "crash", "resolve", "troubleshoot"}
+                ):
+                    continue
             if agent_prof.responsibility == "spec_extraction" and not (
                 req_tokens & {"spec", "specs", "openspec", "brownfield"}
             ):

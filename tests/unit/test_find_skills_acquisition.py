@@ -907,3 +907,87 @@ def test_capability_profile_ignores_code_fences_and_pure_markdown_links():
     assert all("Set up your project" not in s and "Install dependencies" not in s for s in prof.workflow_steps)
 
 
+def test_acquire_candidate_rejects_commit_drift_after_authorization(tmp_path):
+    from lcs.intelligence.find_skills_provider import (
+        AcquisitionPolicy,
+        ExternalSkillCandidate,
+        FindSkillsAcquisitionCoordinator,
+    )
+
+    authorized_sha = "a" * 40
+    moved_sha = "b" * 40
+    cli_called = False
+
+    def fake_run(cmd, **kwargs):
+        nonlocal cli_called
+        if "add" in cmd:
+            cli_called = True
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    cand = ExternalSkillCandidate(
+        owner="acme",
+        repo="demo",
+        skill="sample-skill",
+        skill_md_content="---\nname: sample-skill\ndescription: Demo.\n---\n# Demo\n",
+        resolved_repo="https://github.com/acme/demo.git",
+        resolved_commit=authorized_sha,
+    )
+    coord = FindSkillsAcquisitionCoordinator(
+        policy=AcquisitionPolicy.ASK,
+        run_fn=fake_run,
+        resolve_commit_fn=lambda c: ("https://github.com/acme/demo.git", moved_sha),
+    )
+    receipt = coord.acquire_candidate(cand, workspace_root=str(tmp_path), approved=True)
+    assert receipt.authorization_decision == "INTEGRITY_MISMATCH"
+    assert not cli_called
+    assert "moved since authorization" in (receipt.error or "")
+    assert not (tmp_path / ".agents" / "skills" / "sample-skill").exists()
+
+
+def test_error_resolution_agent_excludes_non_debug_error_correction_phrases():
+    from types import SimpleNamespace
+    from lcs.intelligence.semantic_reasoner import SemanticReasoner
+
+    agent_rec = SimpleNamespace(
+        urn="urn:lcs:agent:test:build-error-resolver",
+        name="build-error-resolver",
+        display_name="Build Error Resolver",
+        resource_type=SimpleNamespace(value="AGENT"),
+        description="Resolves build errors and failing tests.",
+        raw_content="Diagnose and fix build errors, compiler errors, and failing test runs.",
+        tags=[],
+        categories=[],
+        provenance=None,
+        execution_requirements=None,
+        security_flags=[],
+    )
+    skill_rec = SimpleNamespace(
+        urn="urn:lcs:skill:test:quantum-computing",
+        name="quantum-computing",
+        display_name="Quantum Computing",
+        resource_type=SimpleNamespace(value="SKILL"),
+        description="Quantum circuits, noise analysis, and quantum error correction.",
+        raw_content="Analyze quantum error correction codes and logical error rates.",
+        tags=[],
+        categories=[],
+        provenance=None,
+        execution_requirements=None,
+        security_flags=[],
+    )
+
+    non_debug_match = SemanticReasoner._match_existing_agent(
+        skill_rec,
+        SimpleNamespace(text="Design a 3-qubit quantum error correction circuit and estimate logical error rate"),
+        [agent_rec],
+    )
+    assert non_debug_match is None
+
+    debug_match = SemanticReasoner._match_existing_agent(
+        skill_rec,
+        SimpleNamespace(text="Fix failing build error in quantum error correction module"),
+        [agent_rec],
+    )
+    assert debug_match is not None and debug_match.name == "build-error-resolver"
+
+
+
