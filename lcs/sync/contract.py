@@ -558,13 +558,21 @@ class ProjectContractManager:
                 resolved_prov = "delivery_only"
             is_specialist_ack = bool(clean_inv) and resolved_prov == "specialist_invocation"
             existing = {
-                (d.get("contribution_id"), d.get("role"), d.get("invocation_id"), d.get("ack_provenance"))
+                (
+                    d.get("contribution_id"),
+                    d.get("role"),
+                    d.get("invocation_id"),
+                    d.get("ack_provenance"),
+                    d.get("run_id"),
+                    d.get("plan_revision"),
+                )
                 for d in deliveries if isinstance(d, dict)
             }
             added = False
             for entry in relevant:
                 cid = entry.get("contribution_id")
-                key = (cid, role, clean_inv, resolved_prov)
+                eff_rev = plan_revision if plan_revision is not None else entry.get("plan_revision")
+                key = (cid, role, clean_inv, resolved_prov, active_run_id, eff_rev)
                 if cid and key not in existing:
                     deliveries.append({
                         "contribution_id": cid,
@@ -614,8 +622,14 @@ class ProjectContractManager:
             target_ids = {c.get("contribution_id") for c in self.get_relevant_context(role, run_id=run_id) if c.get("contribution_id")}
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         active_run_id = (run_id or self.contract.get("authoritative_run_id") or "").strip() or None
+        contrib_rev_map = {
+            c.get("contribution_id"): c.get("plan_revision")
+            for c in (board.get("contributions") or [])
+            if isinstance(c, dict) and c.get("contribution_id")
+        }
         acked = []
         for cid in sorted(target_ids):
+            eff_rev = plan_revision if plan_revision is not None else contrib_rev_map.get(cid)
             deliveries.append({
                 "contribution_id": cid,
                 "role": role,
@@ -625,7 +639,7 @@ class ProjectContractManager:
                 "delivery_state": "CONSUMED" if is_specialist_ack else "DELIVERED",
                 "ack_provenance": resolved_prov,
                 "caller_role": caller_role or ("specialist" if is_specialist_ack else "coordinator"),
-                "plan_revision": plan_revision,
+                "plan_revision": eff_rev,
                 "run_id": active_run_id,
                 "contract_version": self.version,
                 "acknowledged": is_specialist_ack,

@@ -448,8 +448,13 @@ class LCSCoreBridge:
         if not has_cross_cap_deps:
             executable_order.sort(key=lambda u: _semantic_phase_rank(u, next((c for c in hydrated_caps if c.capability_urn == u), None)))
 
-        # Quota constraint: ensure total steps does not exceed governance quota ceiling (10)
-        exec_order = executable_order[:8]
+        # Preserve all qualified capabilities required by the objective; apply an explicit
+        # cap only when the caller/governance policy specifies max_steps.
+        _explicit_max = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+        if isinstance(_explicit_max, int) and _explicit_max > 0:
+            exec_order = executable_order[:_explicit_max]
+        else:
+            exec_order = list(executable_order)
 
         # 4. Synthesize Multi-Step Execution Plan with Dynamic I/O Bindings
         steps: List[PlanStep] = []
@@ -758,12 +763,14 @@ class LCSCoreBridge:
                         is_compatible_fn=self._is_capability_compatible_with_host,
                     )
                 else:
+                    _req_max_steps = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+                    _eff_max_steps = _req_max_steps if isinstance(_req_max_steps, int) and _req_max_steps > 0 else 100
                     reasoning_res = SemanticReasoner.reason_locally(
                         objective=query,
                         inventory=self.ctx.inventory,
                         active_host=active_host,
                         is_compatible_fn=self._is_capability_compatible_with_host,
-                        max_steps=8,
+                        max_steps=_eff_max_steps,
                     )
                 acquisition_report = None
                 skip_external_acq = bool(host_decision) and not (initial_inputs or {}).get("force_acquisition")
@@ -806,12 +813,14 @@ class LCSCoreBridge:
                                     logger.debug(f"Post-acquisition inventory refresh warning: {ref_err}")
                                 acquisition_report["final_capability_count"] = self.ctx.inventory.total_count
                                 if not host_decision:
+                                    _req_max_steps = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+                                    _eff_max_steps = _req_max_steps if isinstance(_req_max_steps, int) and _req_max_steps > 0 else 100
                                     reasoning_res = SemanticReasoner.reason_locally(
                                         objective=query,
                                         inventory=self.ctx.inventory,
                                         active_host=active_host,
                                         is_compatible_fn=self._is_capability_compatible_with_host,
-                                        max_steps=8,
+                                        max_steps=_eff_max_steps,
                                     )
                     except Exception as acq_err:
                         logger.warning(f"External Find Skills acquisition skipped: {acq_err}")
@@ -872,9 +881,13 @@ class LCSCoreBridge:
         if not executable_order and candidate_urns:
             executable_order = [u for u in candidate_urns if not any(u.endswith(ext) for ext in (".md", ".txt", ".yaml", ".yml", ".json", ".csv"))] or candidate_urns
 
-        # Sort executable order by architectural execution phase
+        # Sort executable order by architectural execution phase.
+        # Do not silently truncate required capabilities at an arbitrary fixed count;
+        # apply a cap only when explicitly supplied by caller/governance max_steps.
         executable_order.sort(key=lambda u: _semantic_phase_rank(u, next((c for c in hydrated_caps if c.capability_urn == u), None)))
-        executable_order = executable_order[:8]
+        _explicit_max_steps = (initial_inputs or {}).get("max_steps") if isinstance(initial_inputs, dict) else None
+        if isinstance(_explicit_max_steps, int) and _explicit_max_steps > 0:
+            executable_order = executable_order[:_explicit_max_steps]
 
         # Categorize steps into architectural phases for multi-wave DAG construction
         # Phase 0: Components / Models / Services / Scaffolding (independent fan-out, Wave 1)
@@ -931,24 +944,30 @@ class LCSCoreBridge:
 
             if caller_deliverables and idx <= len(caller_deliverables):
                 step_deliverables = [caller_deliverables[idx - 1]]
-            elif sel and sel.expected_deliverables:
+            elif sel and sel.expected_deliverables is not None:
                 step_deliverables = list(sel.expected_deliverables)
                 step_verification_cmds = list(sel.verification_commands)
             else:
                 clean_ident = cap_name.lower().replace("-", "_")
-                if "telemetry" in clean_ident:
+                _obj_l = (request.original_instruction or "").lower()
+                _is_py = any(w in _obj_l for w in ("python", ".py", "pytest", "unittest", "pip", "pyproject")) or any(
+                    w in cap_name.lower() for w in ("python", "pytest", "django", "fastapi")
+                )
+                if "telemetry" in clean_ident and _is_py:
                     step_deliverables = ["telemetry.py"]
-                elif "health" in clean_ident:
+                elif "health" in clean_ident and _is_py:
                     step_deliverables = ["health.py"]
-                elif "scaffold" in clean_ident or "structure" in clean_ident:
+                elif ("scaffold" in clean_ident or "structure" in clean_ident) and _is_py:
                     step_deliverables = ["app.py"]
-                elif "assembly" in clean_ident or "runner" in clean_ident or "main" in clean_ident:
+                elif ("assembly" in clean_ident or "runner" in clean_ident or "main" in clean_ident) and _is_py:
                     step_deliverables = ["main.py"]
-                elif "test" in clean_ident or "verify" in clean_ident or "qa" in clean_ident:
+                elif ("test" in clean_ident or "verify" in clean_ident or "qa" in clean_ident) and _is_py:
                     step_deliverables = ["test_service.py"]
                     step_verification_cmds = ["python3 test_service.py"]
-                else:
+                elif _is_py:
                     step_deliverables = [f"{clean_ident}.py"]
+                else:
+                    step_deliverables = []
 
             for d in step_deliverables:
                 all_deliverables_set.add(d)
@@ -1169,8 +1188,10 @@ class LCSCoreBridge:
             default_files = sorted(list(all_deliverables_set))
         elif objective_classification["mode"] in ("informational", "analysis") and not objective_classification["requires_code_deliverables"]:
             default_files = ["report.md"]
-        else:
+        elif objective_classification["requires_code_deliverables"] and any(w in (request.original_instruction or "").lower() for w in ("python", ".py", "pytest", "unittest")):
             default_files = ["main.py", "test_service.py"]
+        else:
+            default_files = []
         default_cmds = sorted(list(all_verification_cmds_set))
         obj_lower = request.original_instruction.lower()
         requires_functional_tests = any(
@@ -1246,7 +1267,7 @@ class LCSCoreBridge:
         explicit_ind_rev = (initial_inputs or {}).get("require_independent_review")
         if explicit_ind_rev is None and isinstance(host_decision, dict):
             explicit_ind_rev = host_decision.get("require_independent_review")
-        auto_ind_rev = (
+        auto_ind_rev_multi = (
             (not host_decision)
             and (not verification_only)
             and objective_classification.get("mode") in ("implementation", "hybrid")
@@ -1254,11 +1275,31 @@ class LCSCoreBridge:
             and len(distinct_roles) >= 2
             and len(default_files) >= 2
         )
+        # Any non-verification-only substantive deliverable lacking automated test commands
+        # (e.g. economy models, legal agreements, research syntheses, analysis reports) MUST
+        # pass independent substantive review before being marked FULFILLED.
+        auto_ind_rev_substantive = (
+            (not host_decision)
+            and (not verification_only)
+            and (not require_tests_pass)
+            and len(steps) >= 1
+            and bool(default_files)
+            and objective_classification.get("mode") in ("analysis", "informational", "documentation", "hybrid")
+        )
+        auto_ind_rev = auto_ind_rev_multi or auto_ind_rev_substantive
         need_ind_rev = bool(explicit_ind_rev) if explicit_ind_rev is not None else auto_ind_rev
+        if explicit_ind_rev is True:
+            rev_reason = "explicitly_required"
+        elif auto_ind_rev_multi:
+            rev_reason = "substantive_multi_specialist_implementation"
+        elif auto_ind_rev_substantive:
+            rev_reason = "substantive_non_automated_deliverable_requires_independent_review"
+        else:
+            rev_reason = "single_step_or_non_substantive_objective"
         independent_review = (
             {
                 "required": True,
-                "reason": "explicitly_required" if explicit_ind_rev is True else "substantive_multi_specialist_implementation",
+                "reason": rev_reason,
                 "reviewer_role": "independent-reviewer",
                 "must_be_independent_of": distinct_roles,
                 "status": "PENDING",
@@ -1266,7 +1307,7 @@ class LCSCoreBridge:
             if need_ind_rev
             else {
                 "required": False,
-                "reason": "single_step_or_non_substantive_objective",
+                "reason": rev_reason,
                 "status": "NOT_REQUIRED",
             }
         )
@@ -1719,6 +1760,8 @@ class LCSCoreBridge:
         workspace_root: Optional[str] = None,
         applied_workflow_steps: Optional[List[str]] = None,
         resources_used: Optional[List[str]] = None,
+        started_at: Optional[str] = None,
+        completed_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Records actual specialist execution evidence linked to an authoritative DAG step,
@@ -1813,6 +1856,23 @@ class LCSCoreBridge:
 
         step_hist = list(exec_history.get(step_id) or [])
         attempt_index = len(step_hist) + 1
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        def _norm_ts(raw_ts: Optional[str]) -> Optional[datetime.datetime]:
+            if not raw_ts or not str(raw_ts).strip():
+                return None
+            dt = datetime.datetime.fromisoformat(str(raw_ts).strip().replace("Z", "+00:00"))
+            return dt.replace(tzinfo=datetime.timezone.utc) if dt.tzinfo is None else dt
+
+        try:
+            start_dt_val = _norm_ts(started_at)
+            end_dt_val = _norm_ts(completed_at) if completed_at is not None else _norm_ts(now_iso)
+        except Exception as exc:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": f"Malformed execution timestamp: {exc}"}
+        if start_dt_val is not None and end_dt_val is not None and start_dt_val > end_dt_val:
+            return {"status": "EXECUTION_RECORD_REJECTED", "error": "Invalid execution interval: started_at must not exceed completed_at."}
+        eff_started_at = start_dt_val.isoformat() if start_dt_val is not None else None
+        eff_completed_at = end_dt_val.isoformat() if end_dt_val is not None else now_iso
 
         record = {
             "attempt_index": attempt_index,
@@ -1839,7 +1899,9 @@ class LCSCoreBridge:
             "instructions_applied": bool(instructions_applied),
             "applied_workflow_steps": list(applied_workflow_steps) if applied_workflow_steps is not None else None,
             "resources_used": list(resources_used) if resources_used is not None else None,
-            "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "started_at": eff_started_at,
+            "completed_at": eff_completed_at,
+            "recorded_at": eff_completed_at,
         }
         step_hist.append(record)
         exec_history[step_id] = step_hist

@@ -9,9 +9,16 @@ research/informational, analysis, documentation, and hybrid tasks.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Set, Tuple
+
+_PROFILE_CACHE: Dict[Tuple[Any, ...], "CapabilityProfile"] = {}
+_PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE_MAX = 2048
 
 
 @dataclass
@@ -112,6 +119,14 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
     raw = str(getattr(record, "raw_content", "") or "")
     tags = [str(t).lower() for t in (getattr(record, "tags", None) or [])]
     cats = [str(c).lower() for c in (getattr(record, "categories", None) or [])]
+    # Always hash actual raw_content so stale caller-supplied digests cannot serve obsolete profiles.
+    raw_sha = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest() if raw else ""
+    supplied_digest = str(getattr(record, "content_digest", None) or getattr(record, "source_digest", None) or "")
+    cache_key = (urn, name, str(rtype), desc, raw_sha, supplied_digest, tuple(tags), tuple(cats))
+    with _PROFILE_CACHE_LOCK:
+        cached = _PROFILE_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
 
     combined = f"{desc} {raw} {name}".lower()
     fm_description = ""
@@ -255,28 +270,29 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         workflow_obligation_reason = "declarative_guidance_only: no mandatory workflow steps or executable scripts declared"
     related = sorted(set(re.findall(r"\burn:lcs:[a-z0-9_:.-]+\b", raw)))[:10]
 
+    desc_purpose_l = f"{desc} {purpose} {name}".lower()
+    desc_tokens = set(re.split(r"[^a-z0-9_+#]+", desc_purpose_l))
     domains: Set[str] = set(tags + cats)
-    if any(w in combined for w in ("research", "search", "web", "literature", "fact", "source", "evidence", "analy")):
+    if desc_tokens & {"research", "search", "literature", "fact", "source", "sources", "evidence", "clinical", "synthesis", "synthesize", "ethnographic", "anthropology", "analysis", "analyze", "study"}:
         domains.add("research")
-    if any(w in combined for w in ("python", "typescript", "javascript", "rust", "go", "api", "cli", "scaffold", "app", "code", "backend", "frontend", "assemble", "service", "entrypoint")):
+    if desc_tokens & {"python", "typescript", "javascript", "rust", "go", "api", "cli", "scaffold", "code", "backend", "frontend", "coding", "software", "programming", "compiler", "database", "sql", "sqlite", "postgresql", "migration", "migrations", "schema", "devops", "kubernetes"}:
         domains.add("engineering")
-    if any(w in combined for w in ("test", "pytest", "unittest", "qa", "verify", "audit", "review", "eval")):
+    if desc_tokens & {"test", "tests", "testing", "pytest", "unittest", "qa", "verify", "verification", "audit", "audits", "auditing", "review", "reviews", "reviewer", "eval", "evaluation"}:
         domains.add("verification")
-    if any(w in combined for w in ("readme", "documentation", "docs", "tutorial", "changelog", "markdown")):
+    if desc_tokens & {"readme", "documentation", "docs", "tutorial", "changelog", "markdown", "runbook", "runbooks", "guide", "guides", "manual", "manuals", "technical-writer"}:
         domains.add("documentation")
 
     # Prioritize primary domain semantically from description/purpose first, name as supporting signal
-    desc_purpose_l = f"{desc} {purpose}".lower()
-    if "engineering" in domains and any(w in f"{desc_purpose_l} {name.lower()}" for w in ("scaffold", "assembly", "builder", "python", "api", "backend", "frontend", "cli")):
+    if "engineering" in domains and (desc_tokens & {"scaffold", "assembly", "builder", "python", "typescript", "javascript", "rust", "api", "backend", "frontend", "cli", "code", "software"}):
         ordered_domains = ["engineering"] + sorted(domains - {"engineering"})
-    elif "verification" in domains and any(w in f"{desc_purpose_l} {name.lower()}" for w in ("test", "qa", "verify", "audit", "review")):
+    elif "verification" in domains and (desc_tokens & {"test", "tests", "testing", "qa", "verify", "verification", "audit", "review", "reviewer"}):
         ordered_domains = ["verification"] + sorted(domains - {"verification"})
-    elif "research" in domains and any(w in f"{desc_purpose_l} {name.lower()}" for w in ("research", "literature", "evidence", "synthes")):
+    elif "research" in domains and (desc_tokens & {"research", "literature", "evidence", "clinical", "synthesis", "synthesize", "ethnographic"}):
         ordered_domains = ["research"] + sorted(domains - {"research"})
     else:
         ordered_domains = sorted(domains)
 
-    return CapabilityProfile(
+    profile = CapabilityProfile(
         urn=urn,
         name=name,
         resource_type=str(rtype),
@@ -305,6 +321,11 @@ def extract_capability_profile(record: Any) -> CapabilityProfile:
         supports_verification="verification" in domains,
         supports_documentation="documentation" in domains,
     )
+    with _PROFILE_CACHE_LOCK:
+        if len(_PROFILE_CACHE) >= _PROFILE_CACHE_MAX:
+            _PROFILE_CACHE.pop(next(iter(_PROFILE_CACHE)), None)
+        _PROFILE_CACHE[cache_key] = copy.deepcopy(profile)
+    return profile
 
 
 def classify_objective_mode(objective: str) -> Dict[str, Any]:

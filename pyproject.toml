@@ -64,5 +64,5 @@ include = ["lcs*"]
 lcs = ["*.sql", "schemas/*.sql", "starter_skills/**/*", "verification/formal/*.antt"]
 
 [tool.pytest.ini_options]
-testpaths = ["."]
+testpaths = ["tests", "integration_tests"]
 python_files = ["test_*.py"]
