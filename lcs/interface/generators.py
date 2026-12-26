@@ -383,7 +383,7 @@ When the user invokes `/call-me <objective>`:
         home_dir: Optional[str] = None,
         overwrite: bool = False
     ) -> str:
-        """Installs the Codex $call-me skill manifest using --host codex."""
+        """Installs the shared ~/.agents/skills/call-me/SKILL.md manifest with runtime host detection."""
         if is_global:
             home = home_dir or os.path.expanduser("~")
             target_dir = os.path.join(home, ".agents", "skills", "call-me")
@@ -391,13 +391,31 @@ When the user invokes `/call-me <objective>`:
             target_dir = os.path.join(workspace_root, ".agents", "skills", "call-me")
         os.makedirs(target_dir, exist_ok=True)
         file_path = os.path.join(target_dir, "SKILL.md")
+        host_detect_expr = (
+            '$(if [ -n "${OPENCODE:-}${OPENCODE_CONFIG:-}${OPENCODE_SERVER_PASSWORD:-}" ]; then echo opencode; '
+            'elif [ -n "${CLAUDECODE:-}${CLAUDE_CODE_ENTRYPOINT:-}" ]; then echo claude_code; '
+            'elif [ -n "${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then echo antigravity; '
+            'else echo codex; fi)'
+        )
         codex_template = (
             cls.ANTIGRAVITY_SKILL_TEMPLATE
-            .replace("--host antigravity", "--host codex")
+            .replace("--host antigravity", f'--host "{host_detect_expr}"')
             .replace("# /call-me —", "# $call-me —")
             .replace("`/call-me <natural language task description>`", "`$call-me <natural language task description>`")
             .replace("invokes `/call-me <objective>`", "invokes `$call-me <objective>`")
             .replace("Invoking `/call-me`", "Invoking `$call-me`")
+            .replace(
+                "(passing `--host codex`)",
+                "(auto-detecting `opencode` / `claude_code` / `antigravity` / fallback `codex`)",
+            )
+        )
+        codex_template = codex_template.replace(
+            "## Execution Modes",
+            "## Shared Host Identity Note\n"
+            "This manifest is installed in the shared `~/.agents/skills/call-me/` location read by Codex and OpenCode. "
+            "Always pass the actual calling host (`--host opencode` in OpenCode, `--host claude_code` in Claude Code, "
+            "`antigravity` in Antigravity, or `--host codex` in Codex).\n\n## Execution Modes",
+            1,
         )
         cls._safe_write_artifact(file_path, cls._render_with_resolved_executables(codex_template), overwrite=overwrite)
         return file_path

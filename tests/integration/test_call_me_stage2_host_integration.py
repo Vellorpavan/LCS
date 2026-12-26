@@ -159,6 +159,8 @@ class TestCallMeStage2HostIntegration(unittest.TestCase):
             self.assertIn("--host claude_code", cc)
             self.assertIn("--host opencode", oc)
             self.assertIn("--host codex", cx)
+            self.assertIn("--host opencode", cx)
+            self.assertIn("OPENCODE_CONFIG", cx)
             self.assertIn("$call-me", cx)
             self.assertNotIn("--host antigravity", cx)
 
